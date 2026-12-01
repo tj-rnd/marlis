@@ -1,0 +1,4 @@
+/config/*
+!/config/examples/
+/data/
+__pycache__/

@@ -1,0 +1,35 @@
+# Copy to config/control_system_marcos.toml and verify all values on the target scanner.
+# Scanner calibration is read from config/scanner.toml.
+[marcos]
+host = ""
+port = 11111
+gradient_board = "gpa-fhdo"
+fpga_clock_mhz = 122.88
+gpa_current_per_volt = 2.5
+gradient_update_msps = 0.2
+gpa_channel_offset_us = 0.0
+tx_warmup_us = 15.0
+gradient_delay_us = 9.0
+shim_start_us = 20.0
+shim_settle_us = 0.0
+end_buffer_us = 10.0
+oversampling = 6
+fir_factor = 3
+margin_points = 10
+cic_delay_points = 3
+decimation_mode = "Normal"
+set_cic_shift = false
+adc_mv_per_unit = 0.0
+adc_phase_sign = -1
+# TCP connection timeout in seconds. Acquisition streaming uses blocking I/O.
+socket_timeout_s = 30.0
+
+# Pulseq timing values are in seconds.
+[pulseq]
+rf_dead_time = 0.000015
+rf_ringdown_time = 0.0
+adc_dead_time = 0.0
+rf_raster_time = 0.000001
+adc_raster_time = 0.0000001
+grad_raster_time = 0.00001
+block_duration_raster = 0.000001

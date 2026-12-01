@@ -1,0 +1,4 @@
+# Example layout for adding another control system.
+# Rename this file to control_system_<name>.toml and place it under config/.
+# Define the tables and fields that the new adapter's loader reads.
+# Set run.controller to that registered name in config/run.toml.

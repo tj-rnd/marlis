@@ -1,0 +1,6 @@
+-r requirements.txt
+
+# MaRCoS preparation, streaming and receiver processing.
+marcos-client==1.1.0
+marga-pulseq==0.2.2
+msgpack==1.2.4

@@ -1,0 +1,12 @@
+{
+  "server_url": "https://i3m.tyger.cloud",
+  "image": "acr-proxy.tyger.cloud/tygertepimages.azurecr.io/tinker:xueh-fix_late_ref_odin_localizer_v2-cuda-20261013_v2",
+  "model_sha256": "fe75f12f3b6aca3390545fbb71f3b3d7bc58d338a6287ea92214e877901eba39",
+  "model_path": "/app/models/denoising/model_329m_2700.pts",
+  "runtime_python": "/app/.venv/bin/python",
+  "executable": "tyger",
+  "node_pool": null,
+  "cpu": 4,
+  "timeout_seconds": 2700,
+  "poll_seconds": 10
+}
