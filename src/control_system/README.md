@@ -52,7 +52,7 @@ The example returns a deterministic synthetic complex FID. Use
    FPGA clock, gradient driver parameters, RX convention and Pulseq timing.
    `--settings <path>` selects another controller settings file.
    `--scanner-profile <path>` selects another scanner profile. Keep both
-   populated files and the existing deployment artifacts local.
+   populated files local.
 4. Set `controller = "marcos"` in `config/run.toml` and prepare the FID.
    The default mode is `prepare`, and never connects.
 
@@ -60,17 +60,23 @@ The example returns a deterministic synthetic complex FID. Use
    python -B src/acquisition_run.py --mode prepare
    ```
 
-5. Before an authorized hardware run, have the compatible QA server with
-   a 160 MiB request cap and its matching FPGA running on the board. The
-   explicit deployment entry point below delegates to the existing
-   initializer in an authorized local `pulseq_streaming` directory. Configure
-   that installation with the same target board address. It uses its own
-   settings, manifest and FPGA files and performs an active startup check.
+5. Before an authorized hardware run, ensure the compatible QA server
+   and its matching FPGA are running. The
+   [bundled artifacts](marcos/bundle/) are for the RP-122 board, with a
+   160 MiB request cap and a 32 MiB reply buffer. The native initializer
+   uses the controller TOML, OpenSSH and the bundle to initialize an
+   idle board. It performs an active startup check. The GUI invokes
+   the same entry point when you select **Connect to Red Pitaya**.
 
    ```powershell
-   python -B src/control_system/marcos/ini_red_pitaya_streaming.py <deployment-directory>
+   $env:PYTHONPATH = (Resolve-Path 'src').Path
+   python -B -m control_system.marcos.ini_red_pitaya_streaming
    python -B src/acquisition_run.py --mode run
    ```
+
+   The initializer accepts `--controller-settings <path>`. An optional
+   positional directory selects a compatible set of artifacts and
+   manifests. The bundled server listens on port `11111`.
 
 MaRCoS supports rectangular RF with RX0 and equal ADC lengths and requested
 dwells. Ordinary Pulseq trapezoids use the existing per-axis gradient

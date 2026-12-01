@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from hashlib import file_digest
 from html import escape
 from math import isfinite
+from os import pathsep
 from pathlib import Path
 from struct import error as StructError
 from time import monotonic
@@ -442,6 +443,9 @@ class MainWindow(QMainWindow, ResultPlots):
         self._initializer.setStandardInputFile(QProcess.nullDevice())
         self._initializer.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         environment = QProcessEnvironment.systemEnvironment()
+        source = str(Path(__file__).resolve().parents[1])
+        inherited = environment.value("PYTHONPATH")
+        environment.insert("PYTHONPATH", pathsep.join((source, inherited)) if inherited else source)
         environment.insert("PYTHONUNBUFFERED", "1")
         environment.insert("PYTHONIOENCODING", "utf-8")
         self._initializer.setProcessEnvironment(environment)

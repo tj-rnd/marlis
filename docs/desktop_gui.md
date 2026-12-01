@@ -28,15 +28,14 @@ any GUI options you want to keep in the menu shortcut.
 
 ### Test without a scanner
 
-1. Use a fresh checkout with no MaRCoS deployment and run the installer.
+1. Use a fresh checkout and run the installer while the scanner is unavailable.
 2. Run `bash ./open-qa-gui.sh --help` in a terminal to check the entry point.
 3. Open **QA Acquisition** from the Applications menu. The window should
    open without a terminal, with `data/` as the default output directory
    on first use and **Run** disabled while the scanner is unavailable.
 
 If the menu launch fails, run `bash ./open-qa-gui.sh` in a terminal to see
-its output. To set the menu shortcut for an authorized MaRCoS deployment,
-rerun `bash ./install-qa-gui.sh --deployment-directory /path/to/deployment`.
+its output.
 
 ## Manual launch
 
@@ -57,8 +56,8 @@ Both installers and the manual setup command create missing
 [the examples](../config/examples/), with MaRCoS selected. They preserve
 existing local configuration. For calibrated previews and acquisitions,
 fill in the scanner profile and controller settings for your equipment.
-`--config`, `--controller-settings` and `--deployment-directory` accept
-absolute paths or paths relative to the repository root.
+`--config` and `--controller-settings` accept absolute paths or
+paths relative to the repository root.
 
 The setup panel sits above the **Category**, **Sequence / routine** and
 **Run** controls. **View scanner parameters** displays the active
@@ -81,30 +80,31 @@ local run configuration.
 
 ## Connect to Red Pitaya
 
-On startup the GUI briefly checks over SSH whether the expected QA MaRCoS
-executable is running. **MaRCoS server running** means the process path
-and executable checksum match the local deployment. **MaRCoS initialization
-needed** means the expected process or checksum is missing. **MaRCoS status
-unavailable** means the check could not determine the state. The probe times
-out after four seconds and leaves the server and FPGA alone. It checks the
-process identity. Board and FPGA operation are covered by initialization and
-hardware acceptance.
+The checkout ships the MaRLIS MaRCoS initializer and the
+[RP-122 server and FPGA bundle](../src/control_system/marcos/bundle/).
+For another PC using the same scanner, copy its local `run.toml`,
+`scanner.toml` and `control_system_marcos.toml` into `config/`.
+Open the GUI with the standard launcher. The bundled build uses port
+`11111`. The PC uses the host in the controller TOML and needs the
+existing authorized OpenSSH client access to the board.
 
-With the board connected and idle, select **Connect to Red Pitaya**. QA runs
-the existing MaRCoS initializer, which starts or restarts the server, reloads
-the FPGA and performs an active startup check. The status changes to
-**MaRCoS ready** on success. Hover over the status to see the initializer's
-output. **Run** becomes available for a supported workflow after the status
-check finds the expected server or initialization succeeds. **Run** stays
-disabled during a board action, during an acquisition and when board
-readiness is unconfirmed.
+On startup a bounded SSH probe compares the running server's process
+path and executable SHA-256 against the bundle's manifest. The probe
+leaves the server and FPGA alone. **MaRCoS server running** means it
+found the expected process. **MaRCoS initialization needed** means
+the process is absent or has a different hash. **MaRCoS status
+unavailable** means the probe could not determine the state.
 
-In the QA workspace, the default deployment source is the existing
-`References/pulseq_streaming` directory. In a separate checkout, launch QA
-with `--deployment-directory` followed by the path to an authorized local
-deployment with its own initializer, settings and board artifacts. Its
-`marcos_settings.py` must specify the same host and port as the QA MaRCoS
-configuration. The GUI verifies that match before starting the initializer.
+With the board connected and idle, select **Connect to Red Pitaya** if
+initialization is needed. MaRLIS checks the local artifacts, starts or
+restarts the server, reloads the FPGA and runs the startup check.
+**MaRCoS ready** means initialization succeeded. Hover over the status
+to see the initializer's output. **Run** becomes available for a
+supported workflow after recognition or successful initialization.
+
+`--deployment-directory` optionally selects a compatible bundle of
+artifacts and manifests. MaRLIS uses the same built-in initializer
+and controller TOML for that bundle.
 
 ## Run a workflow
 

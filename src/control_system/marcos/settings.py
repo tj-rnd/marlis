@@ -4,9 +4,13 @@ from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
 import tomllib
+from typing import TYPE_CHECKING
 
 from pypulseq import Opts
 from scanner.system_settings import DEFAULT_SCANNER_PROFILE, ScannerSettings, load_scanner_settings
+
+if TYPE_CHECKING:
+    from marcos_client.marcos_config import MarcosConfig
 
 
 DEFAULT_MARCOS_CONFIG = Path(__file__).resolve().parents[3] / "config" / "control_system_marcos.toml"
@@ -39,6 +43,7 @@ class MarcosSettings:
     def __post_init__(self) -> None:
         if not isinstance(self.host, str) or not self.host.strip():
             raise ValueError("Set marcos.host to the scanner address.")
+        object.__setattr__(self, "host", self.host.strip())
         if self.gradient_board not in ("gpa-fhdo", "ocra1"):
             raise ValueError("gradient_board must be gpa-fhdo or ocra1.")
         for name, minimum in (
@@ -73,13 +78,31 @@ def _number(name: str, value: float, *, positive: bool = False) -> None:
         raise ValueError(f"Invalid value for {name}.")
 
 
-def _read_settings(path: Path | None) -> tuple[Path, dict, Opts]:
+def make_marcos_config(settings: MarcosSettings) -> "MarcosConfig":
+    """Build the same client configuration for initialization and acquisition."""
+    from marcos_client.marcos_config import MarcosConfig
+
+    return MarcosConfig(
+        ip_address=settings.host, port=settings.port, grad_board=settings.gradient_board,
+        fpga_clk_freq_MHz=settings.fpga_clock_mhz,
+        gpa_fhdo_current_per_volt=settings.gpa_current_per_volt,
+    )
+
+
+def _read_config(path: Path | None) -> tuple[Path, dict]:
     path = DEFAULT_MARCOS_CONFIG if path is None else path
     if not path.is_file():
         raise ValueError(f"Missing MaRCoS configuration: {path}. Copy config/examples/control_system_marcos.toml.")
     try:
         with path.open("rb") as source:
-            sections = tomllib.load(source)
+            return path, tomllib.load(source)
+    except ValueError as error:
+        raise ValueError(f"Invalid MaRCoS settings in {path}: {error}") from error
+
+
+def _read_settings(path: Path | None) -> tuple[Path, dict, Opts]:
+    path, sections = _read_config(path)
+    try:
         system = Opts(**sections["pulseq"])
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError(f"Invalid MaRCoS settings in {path}: {error}") from error
@@ -92,18 +115,32 @@ def load_pulseq_system(path: Path | None = None) -> Opts:
     return system
 
 
+def _hardware_settings(path: Path, sections: dict) -> tuple[MarcosSettings, dict]:
+    try:
+        values = dict(sections["marcos"])
+        legacy = {key: values.pop(key) for key in ScannerSettings.__dataclass_fields__ if key in values}
+        return MarcosSettings(**values), legacy
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"Invalid MaRCoS settings in {path}: {error}") from error
+
+
+def load_hardware_settings(path: Path | None = None) -> MarcosSettings:
+    """Read the controller settings needed to start its server."""
+    path, sections = _read_config(path)
+    hardware, _ = _hardware_settings(path, sections)
+    return hardware
+
+
 def load_settings(
     path: Path | None = None, *, scanner_path: Path | None = None,
 ) -> tuple[MarcosSettings, Opts, ScannerSettings]:
     path, sections, system = _read_settings(path)
+    hardware, legacy = _hardware_settings(path, sections)
     try:
-        values = dict(sections["marcos"])
-        legacy = {key: values.pop(key) for key in ScannerSettings.__dataclass_fields__ if key in values}
-        hardware = MarcosSettings(**values)
         if legacy:
             if scanner_path is not None or DEFAULT_SCANNER_PROFILE.exists():
                 raise ValueError("Move the physical calibration fields out of [marcos] to use a scanner profile.")
             return hardware, system, ScannerSettings(**legacy)
-    except (KeyError, TypeError, ValueError) as error:
+    except (TypeError, ValueError) as error:
         raise ValueError(f"Invalid MaRCoS settings in {path}: {error}") from error
     return hardware, system, load_scanner_settings(scanner_path)

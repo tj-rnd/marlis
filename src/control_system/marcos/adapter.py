@@ -11,7 +11,6 @@ import warnings
 
 from marcos_client import server_comms
 from marcos_client.experiment import Experiment
-from marcos_client.marcos_config import MarcosConfig
 from marcos_client.marmachine import MarGradWarning, MarRemovedInstructionWarning
 import msgpack
 import numpy as np
@@ -19,16 +18,17 @@ from numpy.typing import NDArray
 from pypulseq import Opts, Sequence
 
 from control_system.interface import AdcWindow, RunOutcome, WindowCallback
+from control_system.marcos.deployment import REQUEST_LIMIT_MIB
 from control_system.marcos.preparation import pulseq_events, make_waveforms
 from control_system.marcos.receiver import decimate
-from control_system.marcos.settings import MarcosSettings
+from control_system.marcos.settings import MarcosSettings, make_marcos_config
 from control_system.marcos.stop import confirm_stop, interrupt_stream, register_gradient_zeros
 from control_system.run_control import RunControl, SequenceTiming
 from scanner.system_settings import ScannerSettings
 from sequences.external.pulseq_file import ExternalPulseqSequence
 
 
-REQUEST_LIMIT_BYTES = 160 * 1024**2
+REQUEST_LIMIT_BYTES = REQUEST_LIMIT_MIB * 1024**2
 
 
 class OfflineConnection:
@@ -78,13 +78,7 @@ class MarcosAdapter:
         if version("marcos-client") != "1.1.0":
             raise ValueError("The MaRCoS adapter requires marcos-client==1.1.0.")
         self._settings, self._system, self._scanner = settings
-        self._config = MarcosConfig(
-            ip_address=self._settings.host,
-            port=self._settings.port,
-            grad_board=self._settings.gradient_board,
-            fpga_clk_freq_MHz=self._settings.fpga_clock_mhz,
-            gpa_fhdo_current_per_volt=self._settings.gpa_current_per_volt,
-        )
+        self._config = make_marcos_config(self._settings)
 
     @property
     def system(self) -> Opts:

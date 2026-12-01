@@ -6,3 +6,13 @@
 /src/snraware/tyger_329m.json -text
 /src/control_system/marcos/receiver.py -text
 /src/control_system/marcos/LICENSE-MaRGE -text
+
+# Preserve the bundled deployment and its recorded notices.
+/src/control_system/marcos/bundle/server/marcos_server_streaming binary
+/src/control_system/marcos/bundle/marcos_bitstreams/marcos_fpga_rp-122.bit binary
+/src/control_system/marcos/bundle/marcos_bitstreams/marcos_fpga_rp-122.bit.bin binary
+/src/control_system/marcos/bundle/marcos_bitstreams/marcos_fpga_rp-122.dtbo binary
+/src/control_system/marcos/bundle/server/manifest.json -text
+/src/control_system/marcos/bundle/marcos_bitstreams/source_manifest.json -text
+/src/control_system/marcos/bundle/**/LICENSE -text
+/src/control_system/marcos/bundle/server/licenses/** -text

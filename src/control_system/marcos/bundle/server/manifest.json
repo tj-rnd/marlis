@@ -1,0 +1,29 @@
+{
+  "server_version": "1.0.7",
+  "target": "arm-linux-musleabihf",
+  "ziglang": "0.15.2",
+  "request_limit_mib": 160,
+  "reply_buffer_mib": 32,
+  "local_adaptation": "Separate request limit from reply buffer size; upstream sources unchanged.",
+  "compiled_iface_sha256": "433ab0094ce765adf00cc483fd00e8f63f7e162f71f5426cf979e43d30e39404",
+  "sha256": "959a17babffd0ccd450d62b594adecf39c994adbe8b417ceba06c27eaa4164eb",
+  "hardware_verified": false,
+  "sources_sha256": {
+    ".clang-format": "cf99aae9a4897957d54bc10fd426de4e5da34a75c9235b51ea41bdb07fad868e",
+    ".clang-format-ignore": "eec2f17d53b33c3800c2366299dc08497c1007c4ce17cfc4e5b59c63dba7254f",
+    ".gitignore": "044f9d47986305fce23141a83ed2e9405f7fb008a98bc52fcf9b0d31b84265f5",
+    "LICENSE": "8c4966a9bc42d7d0d353ccc6f48a81502a132c3f51b7fb768e7821d1134c99eb",
+    "readme.org": "0e97c5296c5a560750a201e8fe25703c103eca441d3bddfa84d1298b125387db",
+    "VERSION": "6d6b9230dd8b8aac527f8929b7c2fc1fa0365deccca856216de979d6f5c6a6fe",
+    "src\\CMakeLists.txt": "4d47315d389e5a5eddf74a561019f7754b7dd225c1f503f271a728c26f624ab3",
+    "src\\hardware.cpp": "6fab9d2f2348d15cdb01af9c805f9b076b09ea171abd6f460dbf95bcbc66cc96",
+    "src\\hardware.hpp": "9f3a7b93c07ec34bbe9d9472cd8f231fba7e301938e3a70e4fc31106ff392a14",
+    "src\\iface.cpp": "65bdc83f74da196ac8c1b1d002b6fedfc6e986638e0c896d936b580abcaaee23",
+    "src\\iface.hpp": "dc02212c9c2983781397778bd0d290ef3be25d7edbced8aa7c29c58fa7eb9d14",
+    "src\\marcos_server.cpp": "a4eea073ee1acc1054f4ebcc1bf08fed9c326c5d809678b017bd8bc80c4f9f78",
+    "src\\server_config.h": "de0bbc7e1b66858813fd9a0c4b019b29b1d286bd80274e04e792703814e631f5",
+    "src\\version.hpp.in": "6da5ed8aa486bbc15e9ca79e5fcead4644c65906a8f52e547cd807a4f04a3b0d",
+    "src\\mpack\\mpack.c": "469ba6778cc70e7343f8705d32027629dc01e0004226bbcd1bf39a0c2851a252",
+    "src\\mpack\\mpack.h": "b9a6759c62b6f5ac1d1e70be2bb3960688b7f61668f7f21d81e7d7ec9e238bac"
+  }
+}

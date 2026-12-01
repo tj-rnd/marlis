@@ -1,0 +1,14 @@
+{
+  "marcos_fpga_rp-122.bit": {
+    "source": "MaRGE\\marge\\marcos\\marcos_extras\\marcos_fpga_rp-122.bit",
+    "sha256": "9336ff394fb6b0d280d0651d71238d93d4543173d4879399920825c5bc7e6ed1"
+  },
+  "marcos_fpga_rp-122.bit.bin": {
+    "source": "MaRGE\\marge\\marcos\\marcos_extras\\marcos_fpga_rp-122.bit.bin",
+    "sha256": "c920af9fd9bb41ef7068f36021c0218bfad5e8842f5edd9ab57d05413d392f02"
+  },
+  "marcos_fpga_rp-122.dtbo": {
+    "source": "MaRGE\\marge\\marcos\\marcos_extras\\marcos_fpga_rp-122.dtbo",
+    "sha256": "7535aeda1f833098fc1a5df67990a34057eab8c252b5f667125dc7ff9de04467"
+  }
+}

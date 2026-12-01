@@ -17,7 +17,7 @@ def main() -> int:
     parser.add_argument("--controller-settings", type=resolve_repository_path,
                         help="Controller configuration path, absolute or relative to the repository.")
     parser.add_argument("--deployment-directory", type=resolve_repository_path,
-                        help="Local MaRCoS deployment path, absolute or relative to the repository.")
+                        help="Override the bundled MaRCoS artifacts with a directory of compatible artifacts and manifests.")
     parser.add_argument("--spectrum-to-rf-sign", type=int, choices=(-1, 1), default=-1,
                         help="Receiver sign for Find Larmor, SPDS and spgr (default: -1 for MaRCoS streaming).")
     args = parser.parse_args()
