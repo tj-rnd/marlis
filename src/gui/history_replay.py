@@ -541,13 +541,26 @@ def _series_views(result, items):
     return replace(result, volumes=tuple((None, label, view) for label, view in items))
 
 
+def _spds_views(result, encoding, threshold):
+    return spds_result_views(
+        result, threshold_fraction=threshold, spectrum_to_rf_sign=encoding.get("spectrum_to_rf_sign"),
+    )
+
+
+def _spds_afi_views(result, encoding, threshold):
+    return spds_afi_result_views(
+        result, threshold_fraction=threshold, spectrum_to_rf_sign=encoding.get("spectrum_to_rf_sign"),
+        rf_duration_s=encoding.get("rf_duration_s"), gamma_hz_per_t=encoding.get("gamma_hz_per_t"),
+    )
+
+
 def _spds(run, base, meta):
     result = read_spds_mrd(run)
-    archived = _series_views(base, spds_result_views(result))
     if result.delta_b0_t is None or result.gamma_hz_per_t is None:
-        return archived
+        return _series_views(base, spds_result_views(result))
     encoding = json.loads(meta["qa.spds.v1"])
     threshold = encoding.get("threshold_fraction")
+    archived = _series_views(base, _spds_views(result, encoding, threshold))
     if (type(threshold) not in (int, float) or not 0 <= threshold < 1
             or "spectrum_to_rf_sign" not in encoding):
         return archived
@@ -558,21 +571,20 @@ def _spds(run, base, meta):
             *result.images, delay_a_s=delay_a, delay_b_s=delay_b, gamma_hz_per_t=result.gamma_hz_per_t,
             spectrum_to_rf_sign=encoding["spectrum_to_rf_sign"], threshold_fraction=percent / 100,
         ).delta_b0_t.astype(np.float32)
-        return _series_views(base, spds_result_views(replace(result, delta_b0_t=field)))
+        return _series_views(base, _spds_views(replace(result, delta_b0_t=field), encoding, percent / 100))
 
     return _offer_threshold(archived, "Magnitude threshold (%)", threshold * 100, refit)
 
 
 def _spds_afi(run, base, meta):
     result = read_spds_afi_mrd(run)
-    views = spds_afi_result_views(result)
-    if not views:
+    if not result.images:
         return replace(base, detail="No SPDS AFI images are available.")
-    archived = _series_views(base, views)
     if result.b1_t is None:
-        return archived
+        return _series_views(base, spds_afi_result_views(result))
     encoding = json.loads(meta["qa.spds_afi.v1"])
     threshold = encoding.get("threshold_fraction")
+    archived = _series_views(base, _spds_afi_views(result, encoding, threshold))
     if (type(threshold) not in (int, float) or not 0 <= threshold < 1
             or not {"rf_duration_s", "gamma_hz_per_t"} <= encoding.keys()):
         return archived
@@ -582,7 +594,7 @@ def _spds_afi(run, base, meta):
             *result.images, tr_s=result.tr_s, rf_duration_s=encoding["rf_duration_s"],
             gamma_hz_per_t=encoding["gamma_hz_per_t"], threshold_fraction=percent / 100,
         ).astype(np.float32)
-        return _series_views(base, spds_afi_result_views(replace(result, b1_t=field)))
+        return _series_views(base, _spds_afi_views(replace(result, b1_t=field), encoding, percent / 100))
 
     return _offer_threshold(archived, "Magnitude threshold (%)", threshold * 100, refit)
 
@@ -744,9 +756,11 @@ def _saved_map(archived, run, revision):
         return _saved_diffusion_maps(archived, revision)
     data = revision.products["map", "raw"]
     if name == "spds":
-        items = spds_result_views(replace(read_spds_mrd(run), delta_b0_t=data))
+        encoding = json.loads(_metadata(run)["qa.spds.v1"])
+        items = _spds_views(replace(read_spds_mrd(run), delta_b0_t=data), encoding, revision.threshold_value / 100)
     elif name == "spds_afi":
-        items = spds_afi_result_views(replace(read_spds_afi_mrd(run), b1_t=data))
+        encoding = json.loads(_metadata(run)["qa.spds_afi.v1"])
+        items = _spds_afi_views(replace(read_spds_afi_mrd(run), b1_t=data), encoding, revision.threshold_value / 100)
     else:
         items = relaxometry_result_views(replace(read_relaxometry_mrd(run), map_s=data))
     return _series_views(archived, items)

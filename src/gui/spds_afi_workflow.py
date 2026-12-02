@@ -5,10 +5,10 @@ from time import monotonic
 import numpy as np
 
 from mrd_io.workflows.spds_afi_mrd import run_spds_afi_mrd
-from sequences.spds.spds_afi import build_spds_afi, estimate_spds_afi_scan_time, plan_spds_afi_trs
+from sequences.spds.spds_afi import analyze_spds_afi, build_spds_afi, estimate_spds_afi_scan_time, plan_spds_afi_trs
 
 from .preview_plan import PreviewSelection, SequencePreviewPlan
-from .spds_workflow import _image_volume
+from .spds_workflow import _field_zero_fill, _image_volume
 from .workflows import Execution, Progress, RunResult, Values, VolumeView, _save_run
 
 
@@ -37,7 +37,9 @@ def preview_spds_afi(system, values: Values, scanner=None) -> SequencePreviewPla
     )
 
 
-def spds_afi_result_views(result) -> tuple[tuple[str, VolumeView], ...]:
+def spds_afi_result_views(
+    result, *, threshold_fraction=None, spectrum_to_rf_sign=None, rf_duration_s=None, gamma_hz_per_t=None,
+) -> tuple[tuple[str, VolumeView], ...]:
     """Present images in signal-ratio order, followed by the field map."""
     views = []
     for index, image in enumerate(result.images):
@@ -49,10 +51,20 @@ def spds_afi_result_views(result) -> tuple[tuple[str, VolumeView], ...]:
     if field is not None:
         valid = field[np.isfinite(field)]
         high = float(valid.max()) if valid.size else 0.0
+        def estimate(long, short):
+            return analyze_spds_afi(
+                long, short, tr_s=result.tr_s, rf_duration_s=rf_duration_s,
+                gamma_hz_per_t=gamma_hz_per_t, threshold_fraction=threshold_fraction,
+            )
+
+        zero_fill = None
+        if all(type(value) in (int, float) and np.isfinite(value) and value > 0
+               for value in (rf_duration_s, gamma_hz_per_t)):
+            zero_fill = _field_zero_fill(result.images, threshold_fraction, spectrum_to_rf_sign, estimate)
         view = VolumeView(field, None, result.fov_m, "xyz", None, False, _MAP_LABEL,
                           field_map_levels=(0.0, high or 1e-6), field_map_label="B₁⁺ (µT)",
                           show_slice_position=True, orthogonal_planes=field.shape[0] > 1,
-                          allow_interpolation=True)
+                          allow_interpolation=True, zero_fill=zero_fill)
         views.append((_MAP_LABEL, view))
     return tuple(views)
 
@@ -76,7 +88,10 @@ def run_spds_afi(execution: Execution, values: Values) -> RunResult:
     ))
     if result.status != "completed" or result.b1_t is None:
         raise RuntimeError(f"SPDS AFI field map unavailable. MRD: {path}")
-    views = spds_afi_result_views(result)
+    views = spds_afi_result_views(
+        result, threshold_fraction=threshold, spectrum_to_rf_sign=execution.spectrum_sign,
+        rf_duration_s=plan.rf_duration_s, gamma_hz_per_t=plan.gamma_hz_per_t,
+    )
     for label, view in views:
         execution.report(Progress(f"{label} ready", acquisition_view=view, acquisition_label=label))
     return RunResult(views[-1][1], path.name)

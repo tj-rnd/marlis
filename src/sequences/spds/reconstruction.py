@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from heapq import heappop, heappush
+from math import prod, sqrt
 from typing import Literal
 
 import numpy as np
@@ -56,6 +57,48 @@ def reconstruct_spds_image(
     kspace[tuple(indices.T)] = encoded_samples
     transform = np.fft.ifftn if spectrum_to_rf_sign == -1 else np.fft.fftn
     return np.fft.fftshift(transform(np.fft.ifftshift(kspace), norm="ortho"))
+
+
+def zero_fill_spds_image(
+    image: ArrayLike,
+    *,
+    factor: int,
+    spectrum_to_rf_sign: Literal[-1, 1],
+) -> NDArray[np.complexfloating]:
+    """Resample a complex SPDS image by centered Fourier padding at the same FOV."""
+    _require_sign(spectrum_to_rf_sign)
+    if (not isinstance(factor, (int, np.integer))
+            or isinstance(factor, (bool, np.bool_)) or factor < 1):
+        raise ValueError("The zero padding factor must be a positive integer.")
+    values = np.asarray(image)
+    if values.ndim != 3 or not values.size or not np.iscomplexobj(values) or not np.isfinite(values).all():
+        raise ValueError("Supply a finite, nonempty complex SPDS image in ZYX order.")
+    shape = values.shape
+    if factor == 1 or shape == (1, 1, 1):
+        return values
+
+    target = tuple(size * int(factor) if size > 1 else size for size in shape)
+    forward, inverse = (np.fft.fftn, np.fft.ifftn) if spectrum_to_rf_sign == 1 else (np.fft.ifftn, np.fft.fftn)
+    kspace = np.fft.fftshift(inverse(np.fft.ifftshift(values), norm="ortho"))
+
+    # Apply the change in half-voxel shift between the two pixel-centred grids.
+    insertion = []
+    for axis, (size, target_size) in enumerate(zip(shape, target, strict=True)):
+        start = target_size // 2 - size // 2
+        insertion.append(slice(start, start + size))
+        old_shift = 0.5 / size if size % 2 == 0 else 0
+        new_shift = 0.5 / target_size if target_size % 2 == 0 else 0
+        bins = np.arange(size) - size // 2
+        phase = np.exp(-2j * np.pi * spectrum_to_rf_sign * bins * (new_shift - old_shift))
+        broadcast = [1] * values.ndim
+        broadcast[axis] = size
+        kspace *= phase.reshape(broadcast)
+
+    padded = np.zeros(target, dtype=kspace.dtype)
+    padded[tuple(insertion)] = kspace
+    resampled = np.fft.fftshift(forward(np.fft.ifftshift(padded), norm="ortho"))
+    # Orthonormal transforms otherwise scale amplitudes with the larger matrix.
+    return resampled * sqrt(prod(target) / prod(shape))
 
 
 def _unwrap_relative_phase(wrapped, valid, quality):

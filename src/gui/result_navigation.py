@@ -1,8 +1,10 @@
 """Select a result view and browse its acquisitions, planes or repetitions."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from math import prod
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QSlider, QSpinBox, QWidget
 
 from snraware.comparison import SnrawareComparison
@@ -15,6 +17,11 @@ _PLANE_ORDERS = {
     "XZ": ((1, 0, 2), (0, 2, 1)),
     "YZ": ((2, 0, 1), (1, 2, 0)),
 }
+
+
+_PADDING_THREADS = ThreadPoolExecutor(max_workers=1, thread_name_prefix="spds-zero-padding")
+_MAX_PADDED_VOXELS = 2 ** 21
+DEFAULT_FIELD_PADDING = 2
 
 
 class ResultNavigation(QWidget):
@@ -36,10 +43,24 @@ class ResultNavigation(QWidget):
         self.plane.setAccessibleName("Slice plane")
         self.plane.addItems(["XY", *_PLANE_ORDERS])
         self.plane.currentIndexChanged.connect(self._display)
+        self.padding_factor = QSpinBox()
+        self.padding_factor.setRange(1, 4)
+        self.padding_factor.setPrefix("×")
+        self.padding_factor.setSpecialValueText("×1 (original)")
+        self.padding_factor.setKeyboardTracking(False)
+        self.padding_factor.setAccessibleName("Zero padding factor")
+        self.padding_factor.setToolTip("Zero-fill k-space before fitting the display map.")
+        self.padding_factor.valueChanged.connect(self._display)
+        self.padding_label = QLabel("Zero padding")
+        self.padding_label.setBuddy(self.padding_factor)
+        self._padding_job = None
+        self._padding_timer = QTimer(self)
+        self._padding_timer.setInterval(80)
+        self._padding_timer.timeout.connect(self._finish_padding)
         self.interpolation_factor = QSpinBox()
         self.interpolation_factor.setRange(1, 8)
         self.interpolation_factor.setPrefix("×")
-        self.interpolation_factor.setSpecialValueText("×1 (original)")
+        self.interpolation_factor.setSpecialValueText("×1 (off)")
         self.interpolation_factor.setKeyboardTracking(False)
         self.interpolation_factor.setAccessibleName("Interpolation factor")
         self.interpolation_factor.valueChanged.connect(self._display)
@@ -56,6 +77,8 @@ class ResultNavigation(QWidget):
         row.addWidget(self.group_item)
         row.addWidget(self.component)
         row.addWidget(self.plane)
+        row.addWidget(self.padding_label)
+        row.addWidget(self.padding_factor)
         row.addWidget(self.interpolation_label)
         row.addWidget(self.interpolation_factor)
         row.addWidget(self.index, 1)
@@ -65,7 +88,11 @@ class ResultNavigation(QWidget):
         self.index.valueChanged.connect(self._display)
         self.clear()
 
-    def clear(self):
+    def clear(self, *, padding_factor=DEFAULT_FIELD_PADDING):
+        if self._padding_job is not None:
+            self._padding_job[2].cancel()
+        self._padding_job = self._padding_result = None
+        self._padding_timer.stop()
         self._acquisitions: list[tuple[str, ResultView]] = []
         self._window_series: WindowSeries | None = None
         self._summaries: tuple[tuple[str, ResultView], ...] = ()
@@ -79,6 +106,10 @@ class ResultNavigation(QWidget):
         self.group_item.hide()
         self.component.hide()
         self.plane.hide()
+        self.padding_label.hide()
+        self.padding_factor.hide()
+        with QSignalBlocker(self.padding_factor):
+            self.padding_factor.setValue(padding_factor)
         self.interpolation_label.hide()
         self.interpolation_factor.hide()
         with QSignalBlocker(self.interpolation_factor):
@@ -229,7 +260,41 @@ class ResultNavigation(QWidget):
         return volume.plane(index, kspace=kspace, phase=phase, comparison=comparison,
                             interpolation_factor=interpolation_factor)
 
+    def _padded_volume(self, volume):
+        factor = self.padding_factor.value()
+        if volume.zero_fill is None or factor == 1:
+            return volume, "", False
+        if prod(size * factor if size > 1 else size for size in volume.image.shape) > _MAX_PADDED_VOXELS:
+            return volume, "Padded grid is too large for the viewer. Choose a lower factor.", False
+        cached = self._padding_result
+        if cached is not None and cached[0] is volume and cached[1] == factor:
+            _, _, image, detail = cached
+            return (replace(volume, image=image) if image is not None else volume), detail, False
+        pending = self._padding_job
+        if pending is None or pending[0] is not volume or pending[1] != factor:
+            if pending is not None:
+                pending[2].cancel()
+            future = _PADDING_THREADS.submit(volume.zero_fill, factor)
+            self._padding_job = volume, factor, future
+            self._padding_timer.start()
+        return volume, f"Calculating zero padding ×{factor}…", True
+
+    def _finish_padding(self):
+        if self._padding_job is None:
+            return
+        volume, factor, future = self._padding_job
+        if not future.done():
+            return
+        self._padding_job = None
+        self._padding_timer.stop()
+        try:
+            self._padding_result = volume, factor, future.result(), ""
+        except Exception as error:
+            self._padding_result = volume, factor, None, f"Could not zero-pad the display: {error}"
+        self._display()
+
     def _series_plane(self, volume: VolumeView, *, phase: bool) -> ResultView:
+        volume, padding_detail, padding_pending = self._padded_volume(volume)
         plane = self.plane.currentText() if volume.orthogonal_planes else "XY"
         array_order = None
         if plane != "XY":
@@ -238,7 +303,7 @@ class ResultNavigation(QWidget):
                              fov_m=tuple(volume.fov_m[axis] for axis in spatial_order),
                              axes="".join(volume.axes[axis] for axis in spatial_order))
 
-        factor = self.interpolation_factor.value() if volume.allow_interpolation else 1
+        factor = self.interpolation_factor.value() if volume.allow_interpolation and not padding_pending else 1
         count = volume.slice_count(factor)
         position = (self.index.value(), self.index.maximum())
         if self._slice_plane != plane:
@@ -258,8 +323,11 @@ class ResultNavigation(QWidget):
         self.index.setEnabled(count > 1)
         self.index.setAccessibleName(f"{axis} slice")
         self.label.setText(f"{axis} slice {value} / {count}")
-        return self._volume_plane(volume, value - 1, phase=phase, array_order=array_order,
+        view = self._volume_plane(volume, value - 1, phase=phase, array_order=array_order,
                                   interpolation_factor=factor)
+        if padding_detail:
+            view = replace(view, detail=" · ".join(filter(None, (view.detail, padding_detail))))
+        return view
 
     def _display(self):
         mode = self.mode.currentIndex()
@@ -284,6 +352,9 @@ class ResultNavigation(QWidget):
         phase_available = series is not None and series.show_phase
         self.component.setVisible(phase_available)
         self.plane.setVisible(series is not None and series.orthogonal_planes)
+        can_pad = series is not None and series.zero_fill is not None
+        self.padding_label.setVisible(can_pad)
+        self.padding_factor.setVisible(can_pad)
         can_interpolate = series is not None and series.allow_interpolation
         self.interpolation_label.setVisible(can_interpolate)
         self.interpolation_factor.setVisible(can_interpolate)

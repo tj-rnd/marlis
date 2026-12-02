@@ -19,7 +19,7 @@ from scanner.system_settings import ScannerSettings, load_scanner_settings
 from .history_replay import load_history, save_history_map
 from .profile_view import format_calibration_review, show_scanner_parameters
 from .profile_writeback import save_calibration
-from .result_navigation import ResultNavigation
+from .result_navigation import DEFAULT_FIELD_PADDING, ResultNavigation
 from .result_plots import ResultPlots
 from .workflows import VolumeView
 
@@ -574,11 +574,11 @@ class _HistoryViewer(QDialog, ResultPlots):
             self._display(original)
         self._update_threshold_controls()
 
-    def _reset_result(self):
+    def _reset_result(self, *, padding_factor=DEFAULT_FIELD_PADDING):
         self._result = None
         self._snapshot = None
         self._changes = {}
-        self.navigation.clear()
+        self.navigation.clear(padding_factor=padding_factor)
         self._reset_charts()
         self.detail.clear()
         self.review.clear()
@@ -610,8 +610,10 @@ class _HistoryViewer(QDialog, ResultPlots):
         plane = self.navigation.plane.currentText()
         legend = self.navigation.legend.isChecked()
         slice_index = self.navigation.index.value()
+        slice_count = self.navigation.index.maximum()
         interpolation_factor = self.navigation.interpolation_factor.value()
-        self._reset_result()
+        padding_factor = self.navigation.padding_factor.value()
+        self._reset_result(padding_factor=padding_factor)
         self._result = result
         self._show_status()
         with QSignalBlocker(self.navigation):
@@ -639,6 +641,9 @@ class _HistoryViewer(QDialog, ResultPlots):
                 self.navigation.plane.setCurrentText(plane)
                 self.navigation.legend.setChecked(legend)
                 self.navigation.interpolation_factor.setValue(interpolation_factor)
+                if not self.navigation.padding_factor.isHidden() and slice_count > 1:
+                    span = self.navigation.index.maximum() - 1
+                    slice_index = round((slice_index - 1) * span / (slice_count - 1)) + 1
                 self.navigation.index.setValue(slice_index)
             self._show_snraware()
         self.navigation.show_selected()

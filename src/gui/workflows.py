@@ -184,6 +184,7 @@ class VolumeView:
     field_map_label: str | None = None
     field_map_scale: float = 1e6
     allow_interpolation: bool = False
+    zero_fill: Callable[[int], NDArray] | None = None
 
     def slice_count(self, interpolation_factor: int = 1) -> int:
         factor = interpolation_factor if self.allow_interpolation else 1
@@ -221,7 +222,7 @@ class VolumeView:
                 if ppm is None:
                     details.append("Peak-to-peak ΔB₀ unavailable")
                 else:
-                    details.append(f"Peak-to-peak ΔB₀ {ppm:.4g} ppm (whole map)")
+                    details.append(f"Peak-to-peak ΔB₀ {ppm:.4g} ppm (native map)")
             else:
                 label = self.field_map_label
                 ticks = tuple(map(float, np.linspace(low, high, 5)))
