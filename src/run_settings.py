@@ -14,7 +14,6 @@ DEFAULT_RUN_CONFIG = _PROJECT_ROOT / "config" / "run.toml"
 class RunSettings:
     controller: str = "example"
     data_dir: Path | None = None
-    experiment_name: str = ""
 
 
 def resolve_repository_path(path: Path | str) -> Path:
@@ -50,14 +49,11 @@ def load_run_settings(path: Path | None = None) -> RunSettings:
             raise ValueError("run and output must be TOML tables.")
         controller = run.get("controller", "example")
         data_dir = output.get("data_dir", "")
-        experiment_name = output.get("experiment_name", "")
         if not isinstance(controller, str) or not controller.strip():
             raise ValueError("run.controller must be a controller name.")
         if not isinstance(data_dir, str):
             raise ValueError("output.data_dir must be a path string.")
-        if not isinstance(experiment_name, str):
-            raise ValueError("output.experiment_name must be text.")
         destination = resolve_repository_path(data_dir) if data_dir else None
-        return RunSettings(controller.strip(), destination, experiment_name)
+        return RunSettings(controller.strip(), destination)
     except (OSError, RuntimeError, ValueError) as error:
         raise ValueError(f"Invalid run configuration in {path}: {error}") from error

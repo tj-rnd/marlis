@@ -84,6 +84,8 @@ def run_shims(execution: Execution, values: Values, *, builder, echo: bool) -> R
     if execution.controller_for_offsets is None:
         raise ValueError("The controller cannot apply temporary shim offsets.")
     parameters = values.copy()
+    start_from_zero = parameters.pop("start_from_zero", False)
+    initial_offsets = (0.0, 0.0, 0.0) if start_from_zero else execution.scanner.shims_mt_per_m
     search = {key: parameters.pop(key) for key in (
         "start_range_mt_per_m", "end_range_mt_per_m", "range_factor",
     )}
@@ -112,7 +114,7 @@ def run_shims(execution: Execution, values: Values, *, builder, echo: bool) -> R
 
     path, result = _save_run(execution, sequence.definitions["Name"], lambda path: run_shimming_mrd(
         execution.controller_for_offsets, path, sequence=sequence,
-        initial_offsets_mt_per_m=execution.scanner.shims_mt_per_m,
+        initial_offsets_mt_per_m=initial_offsets,
         on_trial=on_trial, on_measurement=measured, **search,
     ))
     if result.status != "completed" or result.proposed_offsets_mt_per_m is None:

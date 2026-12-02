@@ -1,6 +1,7 @@
 """Build the two RF-to-ADC delays for single point double shot imaging."""
 
 from dataclasses import dataclass
+from functools import lru_cache
 from inspect import signature
 from math import ceil, isclose
 from types import SimpleNamespace
@@ -8,6 +9,29 @@ from types import SimpleNamespace
 import numpy as np
 from numpy.typing import NDArray
 import pypulseq as pp
+
+
+_LEAD_IN_S = 1e-3
+
+
+def _spds_mask_planes(matrix_xyz):
+    x_squared, y_squared, z_squared = (
+        np.square(2 * (np.arange(count) - count // 2) / count) for count in matrix_xyz
+    )
+    xy_squared = y_squared[:, None] + x_squared[None, :]
+    return (xy_squared + z <= 1 + 1e-12 for z in z_squared)
+
+
+@lru_cache(maxsize=16)
+def _spds_point_count(matrix_xyz: tuple[int, int, int]) -> int:
+    return sum(int(np.count_nonzero(plane)) for plane in _spds_mask_planes(matrix_xyz))
+
+
+def estimate_spds_scan_time(matrix_xyz: tuple[int, int, int], *, tr: float,
+                            n_scans: int, n_dummies: int) -> float:
+    """Return the nominal durations of both Pulseq acquisitions in seconds."""
+    points = _spds_point_count(matrix_xyz)
+    return 2 * ((points * n_scans + n_dummies) * tr + _LEAD_IN_S)
 
 
 @dataclass(frozen=True)
@@ -89,7 +113,7 @@ class SpdsTrPlan:
         return sequence
 
     def _assemble(self) -> SpdsPlan:
-        lead = pp.make_delay(_ceil_raster(1e-3, self._system.block_duration_raster))
+        lead = pp.make_delay(_ceil_raster(_LEAD_IN_S, self._system.block_duration_raster))
         sequences = []
         for index, timing in enumerate(self._timings):
             sequence = pp.Sequence(self._system)
@@ -193,10 +217,7 @@ def plan_spds_trs(
     ):
         _raster_aligned(value, raster, name)
 
-    encoded_axes = [np.arange(count) - count // 2 for count in matrix]
-    normalized = [2 * indices / count for indices, count in zip(encoded_axes, matrix, strict=True)]
-    zz, yy, xx = np.ix_(*normalized[::-1])
-    indices_zyx = np.argwhere(xx*xx + yy*yy + zz*zz <= 1 + 1e-12)
+    indices_zyx = np.argwhere(np.stack(tuple(_spds_mask_planes(matrix))))
     kspace_xyz = (indices_zyx[:, ::-1] - np.asarray(matrix) // 2) / fov
 
     rf_delay = _ceil_raster(max(grad_ramp_time + plateau_guard_s, system.rf_dead_time), system.rf_raster_time)

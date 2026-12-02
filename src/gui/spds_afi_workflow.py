@@ -1,0 +1,81 @@
+"""Adapt interleaved SPDS AFI to the desktop and historical result views."""
+
+from time import monotonic
+
+import numpy as np
+
+from mrd_io.workflows.spds_afi_mrd import run_spds_afi_mrd
+from sequences.spds.spds_afi import build_spds_afi, estimate_spds_afi_scan_time, plan_spds_afi_trs
+
+from .preview_plan import PreviewSelection, SequencePreviewPlan
+from .spds_workflow import _image_volume
+from .workflows import Execution, Progress, RunResult, Values, VolumeView, _save_run
+
+
+_MAP_LABEL = "B₁⁺ map"
+
+
+def spds_afi_duration(values: Values) -> float:
+    matrix = values["n_x"], values["n_y"], values["n_z"]
+    return estimate_spds_afi_scan_time(matrix, tr_1=values["tr_1"], tr_2=values["tr_2"],
+                                       n_scans=values["n_scans"], n_dummies=values["n_dummies"])
+
+
+def preview_spds_afi(system, values: Values, scanner=None) -> SequencePreviewPlan:
+    parameters = {key: value for key, value in values.items() if key != "threshold_fraction"}
+    plan = plan_spds_afi_trs(system=system, **parameters)
+    intervals = tuple(f"{name} · {tr * 1000:.5g} ms"
+                      for name, tr in zip(("Short TR", "Long TR"), plan.tr_s, strict=True))
+    kinds = ("Imaging point", "Dummy TR") if plan.n_dummies else ("Imaging point",)
+    return SequencePreviewPlan(
+        (
+            PreviewSelection("Interval after RF", intervals),
+            PreviewSelection("TR type", kinds),
+            PreviewSelection("Index", lambda selected: plan.n_dummies if selected[1] else plan.point_count),
+        ),
+        lambda selected: plan.build_tr(selected[0], selected[2], dummy=bool(selected[1])),
+    )
+
+
+def spds_afi_result_views(result) -> tuple[tuple[str, VolumeView], ...]:
+    """Present images in signal-ratio order, followed by the field map."""
+    views = []
+    for index, image in enumerate(result.images):
+        name = ("long", "short")[index]
+        label = f"Image after {name} TR · {result.tr_s[1 - index] * 1000:.5g} ms"
+        views.append((label, _image_volume(image, fov_m=result.fov_m, label=label, dwell_s=result.dwell_s)))
+
+    field = result.b1_t
+    if field is not None:
+        valid = field[np.isfinite(field)]
+        high = float(valid.max()) if valid.size else 0.0
+        view = VolumeView(field, None, result.fov_m, "xyz", None, False, _MAP_LABEL,
+                          field_map_levels=(0.0, high or 1e-6), field_map_label="B₁⁺ (µT)",
+                          show_slice_position=True, orthogonal_planes=field.shape[0] > 1)
+        views.append((_MAP_LABEL, view))
+    return tuple(views)
+
+
+def run_spds_afi(execution: Execution, values: Values) -> RunResult:
+    parameters = values.copy()
+    threshold = parameters.pop("threshold_fraction")
+    plan = build_spds_afi(system=execution.controller.system, **parameters)
+    next_update = 0.0
+
+    def report_window(completed, total):
+        nonlocal next_update
+        now = monotonic()
+        if now >= next_update or completed == total:
+            execution.report(Progress(f"SPDS AFI windows {completed} of {total}", completed, total))
+            next_update = now + .2
+
+    path, result = _save_run(execution, "spds_afi", lambda path: run_spds_afi_mrd(
+        execution.controller, path, plan=plan, spectrum_to_rf_sign=execution.spectrum_sign,
+        threshold_fraction=threshold, on_window=report_window,
+    ))
+    if result.status != "completed" or result.b1_t is None:
+        raise RuntimeError(f"SPDS AFI field map unavailable. MRD: {path}")
+    views = spds_afi_result_views(result)
+    for label, view in views:
+        execution.report(Progress(f"{label} ready", acquisition_view=view, acquisition_label=label))
+    return RunResult(views[-1][1], path.name)

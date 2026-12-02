@@ -35,7 +35,10 @@ if [[ ! -x $gui_python ]] || ! "$gui_python" -I -B -m pip --version >/dev/null 2
 fi
 
 printf '%s\n' 'Installing the QA GUI requirements...'
-"$gui_python" -I -B -m pip --disable-pip-version-check install --no-cache-dir -r "$repo_root/requirements-gui.txt"
+(
+    cd -- "$repo_root"
+    "$gui_python" -I -B -m pip --disable-pip-version-check install --no-cache-dir -r requirements-gui.txt
+)
 "$gui_python" -I -B -m pip check
 "$gui_python" -I -B "$repo_root/src/gui/setup_config.py"
 /bin/bash "$repo_root/open-qa-gui.sh" --help >/dev/null

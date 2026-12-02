@@ -44,6 +44,8 @@ def prepare_preset(preset: Preset, workflows: dict[str, Workflow], project_direc
 
     params = {parameter.key: parameter for parameter in workflow.parameters}
     parameter_text = {key: value for key, value in preset.parameters.items() if key in params}
+    if "start_from_zero" in params:
+        parameter_text.setdefault("start_from_zero", params["start_from_zero"].initial_text())
     missing = [parameter.label for key, parameter in params.items() if key not in parameter_text]
     obsolete = sorted(preset.parameters.keys() - params.keys())
     errors = []

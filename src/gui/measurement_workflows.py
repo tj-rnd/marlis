@@ -173,7 +173,7 @@ def run_receiver_noise(execution: Execution, values: Values, *, profile: bool = 
     sample_to_uv = 1e3
     path, acquisition = _save_run(execution, sequence.definitions["Name"], lambda path: run_noise_mrd(
         execution.controller, path, sequence=sequence, sample_to_uv=sample_to_uv, fit_order=fit_order,
-        lna_gain_db=lna_gain_db, experiment_name=execution.settings.experiment_name or None, on_window=receive,
+        lna_gain_db=lna_gain_db, on_window=receive,
     ))
     _check_acquisition(acquisition)
     dwell = acquisition.windows[0].dwell_s

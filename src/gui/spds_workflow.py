@@ -5,7 +5,7 @@ from time import monotonic
 import numpy as np
 
 from mrd_io.workflows.spds_mrd import run_spds_mrd
-from sequences.spds.spds import build_spds
+from sequences.spds.spds import build_spds, estimate_spds_scan_time
 
 from .workflows import Execution, Progress, RunResult, Values, VolumeView, _sampling_values, _save_run
 
@@ -49,9 +49,9 @@ def spds_result_views(result):
 
 
 def spds_duration(values: Values) -> float:
-    # The spherical mask can reduce the acquired points below this estimate.
-    points = values["n_x"] * values["n_y"] * values["n_z"]
-    return 2 * (points * values["n_scans"] + values["n_dummies"]) * values["tr"] + .002
+    matrix = values["n_x"], values["n_y"], values["n_z"]
+    return estimate_spds_scan_time(matrix, tr=values["tr"],
+                                   n_scans=values["n_scans"], n_dummies=values["n_dummies"])
 
 
 def spds_sampling(values: Values) -> tuple[float, float]:
@@ -67,7 +67,7 @@ def run_spds(execution: Execution, values: Values) -> RunResult:
     def report_window(completed, total):
         nonlocal next_update
         now = monotonic()
-        if now >= next_update or completed == total:
+        if now >= next_update or completed * 2 == total or completed == total:
             execution.report(Progress(f"SPDS windows {completed} of {total}", completed, total))
             next_update = now + .2
 

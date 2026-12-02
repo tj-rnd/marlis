@@ -24,6 +24,7 @@ class QueuedRun:
     snraware: bool = False
     estimate_s: float | None = None
     preset_name: str | None = None
+    snraware_resource: str | None = None
 
     @property
     def label(self) -> str:

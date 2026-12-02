@@ -16,7 +16,8 @@ from .processing import DenoisingQC, NormalizationQC, SnrawareQC
 
 
 QcReports = dict[int | str, tuple[tuple[str, SnrawareQC], ...]]
-_SCHEMA_VERSION = 1
+_LEGACY_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _NORMALIZATION_ARRAYS = (
     "readout_magnitude", "mean_magnitude", "fitted_mean_magnitude", "relative_profile",
 )
@@ -28,6 +29,8 @@ _DENOISING_ARRAYS = ("residual_middle", "rms")
 _DENOISING_VALUES = (
     "slice_index", "correlation", "moran_i", "relative_l2", "warnings", "run_id", "inference_seconds",
 )
+_REDEEM_NORMALIZATION_FIELD = "redeem_background"
+_REDEEM_DENOISING_FIELD = "redeem_measures"
 
 
 def _qc_path(source: Path) -> Path:
@@ -45,6 +48,53 @@ def _integer(value) -> bool:
 def _numeric_array(value, dimensions: int, kinds: str) -> bool:
     return (isinstance(value, np.ndarray) and value.ndim == dimensions and value.size > 0
             and value.dtype.kind in kinds and np.all(np.isfinite(value)))
+
+
+def _validate_redeem_background(background: dict) -> None:
+    histograms = background.get("histograms") if isinstance(background, dict) else None
+    if not isinstance(histograms, dict):
+        raise ValueError("Invalid REDEEM normalization QC background.")
+    for name in ("real", "imaginary", "magnitude"):
+        histogram = histograms.get(name)
+        if not isinstance(histogram, dict):
+            raise ValueError("Invalid REDEEM normalization QC histogram.")
+        counts, edges = histogram.get("counts"), histogram.get("edges")
+        if (not isinstance(counts, list) or not counts
+                or any(not _integer(value) or value < 0 for value in counts)
+                or not isinstance(edges, list) or len(edges) != len(counts) + 1
+                or any(not _number(value) for value in edges)
+                or any(left >= right for left, right in zip(edges, edges[1:]))
+                or not _number(histogram.get("mean")) or not _number(histogram.get("sd"))):
+            raise ValueError("Invalid REDEEM normalization QC histogram values.")
+        expected = histogram.get("expected_unit_noise_counts")
+        if ("expected_unit_noise_counts" not in histogram or expected is not None
+                and (not isinstance(expected, list) or len(expected) != len(counts)
+                     or any(not _number(value) or value < 0 for value in expected))):
+            raise ValueError("Invalid REDEEM normalization QC histogram reference.")
+
+
+def _validate_redeem_measures(measures: dict, depth: int) -> None:
+    if (not isinstance(measures, dict) or not isinstance(measures.get("full"), dict)
+            or "acquired_support" not in measures or not isinstance(measures.get("definition"), str)):
+        raise ValueError("Invalid REDEEM denoising QC measures.")
+    for scope in (measures["full"], measures["acquired_support"]):
+        if scope is None:
+            continue
+        if not isinstance(scope, dict):
+            raise ValueError("Invalid REDEEM denoising QC scope.")
+        for name in ("correlation", "real_correlation", "imaginary_correlation", "moran_i"):
+            row = scope.get(name)
+            if not isinstance(row, dict):
+                raise ValueError("Invalid REDEEM denoising QC metric.")
+            values = row.get("per_slice")
+            if (not isinstance(values, list) or len(values) != depth
+                    or any(value is not None and not _number(value) for value in values)
+                    or not _integer(row.get("valid_slices"))
+                    or row["valid_slices"] != sum(value is not None for value in values)
+                    or not _integer(row.get("total_slices")) or row["total_slices"] != depth
+                    or any(key not in row or row[key] is not None and not _number(row[key])
+                           for key in ("mean", "sd"))):
+                raise ValueError("Invalid REDEEM denoising QC metric values.")
 
 
 def _validate_report(report: SnrawareQC) -> None:
@@ -86,6 +136,14 @@ def _validate_report(report: SnrawareQC) -> None:
             raise ValueError("Invalid SNRAware QC denoising metadata.")
     if denoise.run_id is not None and not isinstance(denoise.run_id, str):
         raise ValueError("Invalid SNRAware QC run ID.")
+    if denoise.redeem_measures is not None:
+        if holdout is not None:
+            raise ValueError("REDEEM normalization QC does not contain held-out noise.")
+        _validate_redeem_measures(denoise.redeem_measures, rms.size)
+    if norm.redeem_background is not None:
+        if denoise.redeem_measures is None:
+            raise ValueError("REDEEM normalization QC requires the matching denoising QC.")
+        _validate_redeem_background(norm.redeem_background)
     for warnings in (norm.warnings, denoise.warnings):
         if not isinstance(warnings, tuple) or any(not isinstance(warning, str) for warning in warnings):
             raise ValueError("Invalid SNRAware QC warnings.")
@@ -103,12 +161,16 @@ def _json_numpy_scalar(value):
     raise TypeError("SNRAware QC metadata must contain JSON-compatible scalars.")
 
 
-def _save_record(arrays, prefix: str, item, array_fields, value_fields) -> dict:
+def _save_record(arrays, prefix: str, item, array_fields, value_fields, optional_field: str) -> dict:
     for name in array_fields:
         value = getattr(item, name)
         if value is not None:
             arrays[f"{prefix}_{name}"] = value
-    return {name: getattr(item, name) for name in value_fields}
+    record = {name: getattr(item, name) for name in value_fields}
+    optional = getattr(item, optional_field)
+    if optional is not None:
+        record[optional_field] = optional
+    return record
 
 
 def write_snraware_qc(
@@ -137,15 +199,20 @@ def write_snraware_qc(
                     "normalization": _save_record(
                         arrays, f"{index}_norm", report.normalization,
                         _NORMALIZATION_ARRAYS + _HOLDOUT_ARRAYS, _NORMALIZATION_VALUES,
+                        _REDEEM_NORMALIZATION_FIELD,
                     ),
                     "denoising": _save_record(
                         arrays, f"{index}_denoise", report.denoising, _DENOISING_ARRAYS, _DENOISING_VALUES,
+                        _REDEEM_DENOISING_FIELD,
                     ),
                 })
             references.append((label, identity_indices[identity]))
         products.append((key, references))
+    version = _LEGACY_SCHEMA_VERSION
+    if any(_REDEEM_DENOISING_FIELD in record["denoising"] for record in records):
+        version = _SCHEMA_VERSION
     manifest = json.dumps(
-        {"version": _SCHEMA_VERSION, "measurement_id": measurement_id, "records": records, "products": products},
+        {"version": version, "measurement_id": measurement_id, "records": records, "products": products},
         allow_nan=False, default=_json_numpy_scalar,
     )
     destination = _qc_path(source)
@@ -168,12 +235,18 @@ def write_snraware_qc(
     return destination
 
 
-def _load_record(arrays, records, index: int) -> SnrawareQC:
+def _load_record(arrays, records, index: int, version: int) -> SnrawareQC:
     metadata = records[index]
     norm = metadata["normalization"]
     denoise = metadata["denoising"]
-    if set(norm) != set(_NORMALIZATION_VALUES) or set(denoise) != set(_DENOISING_VALUES):
-        raise ValueError("Invalid SNRAware QC record metadata.")
+    for values, fields, optional in (
+        (norm, _NORMALIZATION_VALUES, _REDEEM_NORMALIZATION_FIELD),
+        (denoise, _DENOISING_VALUES, _REDEEM_DENOISING_FIELD),
+    ):
+        required = set(fields)
+        allowed = required | {optional} if version == _SCHEMA_VERSION else required
+        if not isinstance(values, dict) or not required <= values.keys() <= allowed:
+            raise ValueError("Invalid SNRAware QC record metadata.")
     for group, names in ((norm, ("warnings",)), (denoise, ("warnings", "correlation", "moran_i"))):
         for name in names:
             if not isinstance(group[name], list):
@@ -211,7 +284,8 @@ def read_snraware_qc(source: Path, measurement_id: str) -> QcReports:
             if encoded.dtype != np.uint8 or encoded.ndim != 1:
                 raise ValueError("Invalid SNRAware QC manifest.")
             manifest = json.loads(encoded.tobytes().decode("utf-8"))
-            if type(manifest.get("version")) is not int or manifest["version"] != _SCHEMA_VERSION:
+            version = manifest.get("version")
+            if type(version) is not int or version not in (_LEGACY_SCHEMA_VERSION, _SCHEMA_VERSION):
                 raise ValueError("Unsupported SNRAware QC version.")
             if not isinstance(measurement_id, str) or not measurement_id or manifest["measurement_id"] != measurement_id:
                 raise ValueError("SNRAware QC belongs to a different acquisition.")
@@ -229,7 +303,7 @@ def read_snraware_qc(source: Path, measurement_id: str) -> QcReports:
                             or type(index) is not int or not 0 <= index < len(records)):
                         raise ValueError("Invalid SNRAware QC report reference.")
                     if index not in loaded:
-                        loaded[index] = _load_record(arrays, records, index)
+                        loaded[index] = _load_record(arrays, records, index, version)
                     references.append((label, loaded[index]))
                 reports[key] = tuple(references)
             if len(loaded) != len(records):

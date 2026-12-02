@@ -226,35 +226,29 @@ includes the nominal per-line diffusion encoding and echo times.
 ### SNRAware
 
 Use the **SNRAware** checkbox next to the sequence selector for 3D
-RARE, DWI, ADC Map and RAPID. It starts checked for RARE, DWI and ADC
-Map and unchecked for RAPID. It requires at least two samples along
-each phase axis, 16 readout samples and a matching acquired noise
-window. Four or more such windows enable a separate held-out
-normalization check when the fit is valid.
+RARE, DWI, ADC Map and RAPID. It starts checked for RARE, DWI and ADC Map.
+RAPID starts unchecked. The workflow requires at least two samples
+along each phase axis, 16 readout samples and matched acquired noise.
 
-The original image appears at acquisition completion. SNRAware
-processes the volume in the background with the existing Tyger TEP CLI
-session. As the predictions become available, the original magnitude
-appears on the left and the denoised magnitude on the right with one
-slice slider. Select **QC** to inspect normalization and denoising.
-ADC Map and RAPID also compare maps calculated from the respective raw
-and denoised volumes. RAPID's calibration proposal uses the raw volumes.
-At the end of post-processing, QA saves the processed images in the
-same acquisition MRD. Open that file from **Acquisitions** to review
-the comparison across sessions. The separate QC file goes in
-`qc_snraware/<acquisition>_snraware_qc.npz` inside the acquisition folder.
-Previously saved reports in `qc` can still be opened.
-The comparison shows **QC unavailable** if that file cannot supply
-the saved report.
+The GUI requirements install the bundled REDEEM CORE dev40 dependency.
+Choose a configured REDEEM tool or the default Tyger profile under
+**Compute resources…**. The default uses the `tyger` CLI and its local
+authenticated TEP session. An alternate local Tyger profile can be set
+with `QA_SNRAWARE_CONFIG`. Paths relative to the repository root are
+supported.
 
-The [SNRAware package](../src/snraware/README.md) includes the runtime and
-Tyger profile. The operator uses the `tyger` CLI on PATH with an authenticated
-session on the configured Tyger TEP service. Set `QA_SNRAWARE_CONFIG` to
-the path of an alternate local Tyger profile when needed. Relative paths
-start from the repository root.
-Tyger data and run state go to the user-local QA state directory or
-the path in `QA_SNRAWARE_STATE_DIR` on the same filesystem as the system
-temporary directory.
+SNRAware runs in the background. Results show **Raw**, **Q-corrected**
+and **SNRAware** on a shared slice and magnitude scale. ADC Map and
+RAPID compare maps fitted from each stage's volumes. RAPID's
+calibration proposal uses the raw volumes. Open **QC** to inspect
+REDEEM's normalization and denoising report.
+
+MaRLIS stores native image series in the same acquisition MRD. Open
+that file from **Acquisitions** to review them later. QC is saved under
+`qc_snraware` in the acquisition folder. The comparison shows
+**QC unavailable** when its archived report is unreadable or missing.
+See the [SNRAware setup](../src/snraware/README.md) for user-local state
+and compute prerequisites.
 
 ### RAPID calibration
 

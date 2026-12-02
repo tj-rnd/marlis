@@ -19,6 +19,7 @@ from mrd_io.workflows.rabiflops_mrd import analyze_rabiflops_mrd
 from mrd_io.workflows.shimming_mrd import read_shimming_mrd
 from mrd_io.workflows.spin_echo_1d_mrd import analyze_spin_echo_1d_mrd, gradient_phantom_lengths_m
 from mrd_io.workflows.spin_echo_rabiflops_mrd import analyze_spin_echo_rabiflops_mrd
+from mrd_io.workflows.spds_afi_mrd import read_spds_afi_mrd
 from mrd_io.workflows.spds_mrd import read_spds_mrd
 from mrd_io.workflows.spgr_mrd import read_spgr_mrd
 from sequences.dwi.adc import fit_adc_map
@@ -33,13 +34,14 @@ from sequences.spin_echo.shimming_se import _analyze_echo_peak
 from sequences.spin_echo.spin_echo import analyze_spin_echo
 from sequences.spin_echo_1d.gradient_efficiency_1d import _calibration_profile, _measure_profile
 from snraware.comparison import SnrawareComparison
-from snraware.mrd_storage import read_snraware_images
+from snraware.mrd_storage import read_snraware_stages
 from snraware.qc_archive import read_snraware_qc
 
 from .echo_train_workflows import ECHO_TRAIN_INITIAL_SUMMARY, echo_train_views
 from .external_workflows import pulseq_window_series
 from .measurement_workflows import gradient_axis_summaries, gradient_summary_trace, noise_scan_view, projection_view
 from .rapid_figures import rapid_figures
+from .spds_afi_workflow import spds_afi_result_views
 from .spds_workflow import spds_result_views
 from .spgr_workflow import spgr_calibration_fields, spgr_summaries
 from .shimming_views import shim_overviews, shim_trial_view
@@ -451,6 +453,14 @@ def _spds(run, base, _meta):
     return replace(base, volumes=volumes)
 
 
+def _spds_afi(run, base, _meta):
+    result = read_spds_afi_mrd(run)
+    volumes = tuple((None, label, view) for label, view in spds_afi_result_views(result))
+    if not volumes:
+        return replace(base, detail="No SPDS AFI images are available.")
+    return replace(base, volumes=volumes)
+
+
 def _spgr(run, base, _meta):
     result = read_spgr_mrd(run)
     if result.analysis is None:
@@ -478,6 +488,7 @@ _ANALYZERS = {
     "rare_echo_train": _echo_train,
     "dwi_echo_train": _echo_train,
     "spds": _spds,
+    "spds_afi": _spds_afi,
     "spgr": _spgr,
     "pulseq_file": _pulseq_file,
     "adc_map": _diffusion_series,
@@ -487,7 +498,7 @@ _ANALYZERS = {
 
 def _with_snraware(path: Path, run: MrdRun, result: HistoryResult) -> HistoryResult:
     try:
-        stored = read_snraware_images(run)
+        stored = read_snraware_stages(run)
     except ValueError as error:
         detail = f"Stored SNRAware results are unavailable: {error}"
         return replace(result, detail="\n".join(filter(None, (result.detail, detail))))
@@ -504,8 +515,15 @@ def _with_snraware(path: Path, run: MrdRun, result: HistoryResult) -> HistoryRes
     views = {view.comparison_key: view for _, _, view in result.volumes if not view.partial}
     if isinstance(result.view, VolumeView) and not result.view.partial:
         views[result.view.comparison_key] = result.view
-    comparisons = {key: SnrawareComparison(image, qc.get(key, ())) for key, image in stored.items()
-                   if key in views and image.shape == views[key].image.shape}
+    comparisons = {}
+    for key, images in stored.items():
+        if key not in views or "snraware" not in images:
+            continue
+        if any(image.shape != views[key].image.shape for image in images.values()):
+            continue
+        comparisons[key] = SnrawareComparison(
+            images["snraware"], qc.get(key, ()), raw=images.get("raw"), q_corrected=images.get("q_corrected"),
+        )
     if len(comparisons) < len(stored):
         detail.append("Some stored SNRAware images could not be matched to their raw acquisitions.")
     return replace(result, snraware=comparisons, detail="\n".join(detail))

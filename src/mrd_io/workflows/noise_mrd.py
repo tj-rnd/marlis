@@ -13,7 +13,7 @@ from sequences.noise.noise import DEFAULT_LNA_GAIN_DB
 
 def run_noise_mrd(
     controller: Controller, path: Path, *, sequence: Sequence, sample_to_uv: float,
-    fit_order: int | None = None, lna_gain_db: float = DEFAULT_LNA_GAIN_DB, experiment_name: str | None = None,
+    fit_order: int | None = None, lna_gain_db: float = DEFAULT_LNA_GAIN_DB,
     on_window: WindowCallback | None = None,
 ) -> Acquisition:
     name = sequence.definitions.get("Name")
@@ -24,7 +24,7 @@ def run_noise_mrd(
         values.update(lna_gain_db=lna_gain_db, temperature_k=293.0, resistance_ohm=50.0)
     header = mrd.Header(
         measurement_information=mrd.MeasurementInformationType(
-            measurement_id=str(uuid4()), sequence_name=name, series_description=experiment_name,
+            measurement_id=str(uuid4()), sequence_name=name,
         ),
         sequence_parameters=mrd.SequenceParametersType(t_r=[sequence.definitions["TR"] * 1000]),
         user_parameters=mrd.UserParametersType(

@@ -1,7 +1,9 @@
 """Observe acquisition timing and honor stop requests across workflow steps."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from time import monotonic
+from typing import Literal
 
 from control_system.interface import RunOutcome
 from control_system.run_control import RunControl, SequenceTiming
@@ -26,15 +28,50 @@ class TimingUpdate:
         return self.pending_s + (max(0.0, self.expected_end - now) if self.expected_end is not None else 0.0)
 
 
+_AcquisitionPhase = Literal["preparing", "starting", "running", "processing", "ended"]
+
+
+@dataclass(frozen=True)
+class AcquisitionTiming:
+    """Timing for the current acquisition and completed preparation and scan intervals."""
+
+    index: int
+    phase: _AcquisitionPhase
+    started_at: float | None = None
+    expected_end: float | None = None
+    preparation_s: tuple[float, ...] = ()
+    elapsed_s: tuple[float, ...] = ()
+
+
 class RunTiming:
     """Track timed programs of equal nominal duration within one workflow."""
 
-    def __init__(self, report, acquisitions: int = 1):
+    def __init__(self, report, acquisitions: int = 1, *,
+                 report_acquisition: Callable[[AcquisitionTiming], None] | None = None):
         self._report = report
         self._acquisitions = acquisitions
+        self._report_acquisition = report_acquisition
         self._completed = 0
         self._elapsed_s: float | None = None
         self._active_since: float | None = None
+        self._preparation_s: tuple[float, ...] = ()
+        self._acquisition_elapsed_s: tuple[float, ...] = ()
+
+    def preparing(self, now: float) -> None:
+        self._report_stage("preparing", started_at=now)
+
+    def prepared(self, seconds: float) -> None:
+        if self._report_acquisition is not None:
+            self._preparation_s += (seconds,)
+            self._report_stage("starting")
+
+    def preparation_failed(self, started_at: float) -> None:
+        if self._report_acquisition is not None:
+            self._preparation_s += (monotonic() - started_at,)
+            self._report_stage("ended")
+
+    def stopped_before_run(self) -> None:
+        self._report_stage("ended")
 
     def start(self, timing: SequenceTiming) -> None:
         self._update(timing)
@@ -53,8 +90,12 @@ class RunTiming:
 
     def finish(self, timing: SequenceTiming, now: float, *, completed: bool) -> None:
         if self._elapsed_s is not None and self._active_since is not None:
-            self._elapsed_s += now - self._active_since
+            elapsed = now - self._active_since
+            self._elapsed_s += elapsed
             self._active_since = None
+            if self._report_acquisition is not None:
+                self._acquisition_elapsed_s += (elapsed,)
+        self._report_stage("processing" if completed else "ended")
         if completed:
             self._completed += 1
         if completed and self._completed < self._acquisitions:
@@ -74,6 +115,16 @@ class RunTiming:
             timing.duration_s * max(0, pending), self._acquisitions > 1,
             elapsed_before_s=self._elapsed_s, active_since=self._active_since,
         ))
+        if expected_end is not None and self._active_since is not None:
+            self._report_stage("running", started_at=self._active_since, expected_end=expected_end)
+
+    def _report_stage(self, phase: _AcquisitionPhase, *, started_at: float | None = None,
+                      expected_end: float | None = None) -> None:
+        if self._report_acquisition is not None:
+            self._report_acquisition(AcquisitionTiming(
+                index=self._completed, phase=phase, started_at=started_at, expected_end=expected_end,
+                preparation_s=self._preparation_s, elapsed_s=self._acquisition_elapsed_s,
+            ))
 
 
 class RunController:
@@ -97,15 +148,23 @@ class RunController:
         if self._control.requested:
             return None
         started = monotonic()
-        prepared = self._controller.prepare(sequence)
-        self._report_preparation(monotonic() - started)
-        self._timing = getattr(prepared, "timing", None)
-        if self._timing is None:
-            self._timing = SequenceTiming(sequence.duration()[0], ())
+        self._run_timing.preparing(started)
+        try:
+            prepared = self._controller.prepare(sequence)
+            preparation_s = monotonic() - started
+            self._report_preparation(preparation_s)
+            self._timing = getattr(prepared, "timing", None)
+            if self._timing is None:
+                self._timing = SequenceTiming(sequence.duration()[0], ())
+        except Exception:
+            self._run_timing.preparation_failed(started)
+            raise
+        self._run_timing.prepared(preparation_s)
         return prepared
 
     def run(self, prepared, on_window):
         if self._control.requested:
+            self._run_timing.stopped_before_run()
             return RunOutcome("failed", "Acquisition stopped before sending instructions.")
         timing = self._timing
         next_update = 0.0

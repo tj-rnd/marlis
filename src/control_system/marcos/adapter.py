@@ -133,7 +133,7 @@ class MarcosAdapter:
         if request_bytes > REQUEST_LIMIT_BYTES:
             raise ValueError(f"MaRCoS request is {request_bytes} bytes, above the 160 MiB QA cap.")
         normal_decimation = not events.rf_windows_us or name in (
-            "spin_echo_1d", "spds", "rare_echo_train", "dwi_echo_train", "spgr",
+            "spin_echo_1d", "spds", "spds_afi", "rare_echo_train", "dwi_echo_train", "spgr",
         )
         return PreparedMarcos(
             self, machine_code, (float(experiment._rx0_cic_factor), float(experiment._rx1_cic_factor)),

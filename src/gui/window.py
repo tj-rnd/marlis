@@ -26,6 +26,7 @@ from run_settings import RunSettings, repository_path_text, resolve_repository_p
 from scanner.system_settings import DEFAULT_SCANNER_PROFILE, ScannerSettings, load_scanner_settings
 from snraware import MIN_READOUT_SAMPLES
 from snraware.desktop_worker import AdcSnrawareStream, SnrawareWorker
+from snraware.resources import DEFAULT_RESOURCE_LABEL, available_snraware_resources
 
 from .catalog import EXTERNAL_FILE, EXTERNAL_FOLDER, PRESET_WORKFLOWS, WORKFLOWS
 from .external_dialogs import PulseqFolderReview, choose_pulseq_path, existing_pulseq_file
@@ -38,13 +39,14 @@ from .profile_writeback import save_calibration
 from .red_pitaya import BoardStatus, board_status, initialization_command, status_command
 from .result_navigation import ResultNavigation
 from .result_plots import ResultPlots
-from .run_control import RunController, RunTiming, TimingUpdate
+from .run_control import AcquisitionTiming, RunController, RunTiming, TimingUpdate
 from .run_queue import InterruptedRun, QueuedRun, QueuePanel
 from .style import apply_window_style
 from .workflows import Execution, Progress, ResultView, RunResult, VolumeView, Workflow
 
 
 _DATA_FOLDER_PREFERENCE = "output/data-folder"
+_SNRAWARE_RESOURCE_PREFERENCE = "compute/snraware-tool"
 _PROJECT_DIRECTORY = PRESETS_DIRECTORY.parent
 _DEFAULT_DATA_DIRECTORY = _PROJECT_DIRECTORY / "data"
 
@@ -65,11 +67,23 @@ def _format_run_time(seconds: float, *, compact: bool = False) -> str:
     return f"{tenths / 10:.1f} s"
 
 
+def _form_field_text(field) -> str:
+    return str(field.isChecked()) if isinstance(field, QCheckBox) else field.text()
+
+
+def _set_form_field_text(field, text: str) -> None:
+    if isinstance(field, QCheckBox):
+        field.setChecked(text.casefold() == "true")
+    else:
+        field.setText(text)
+
+
 class RunWorker(QThread):
     progress = Signal(object)
     mrd_opened = Signal(object)
     received_window = Signal()
     timing = Signal(object)
+    acquisition_timing = Signal(object)
     preparation_timing = Signal(float)
     completed = Signal(object)
     failed = Signal(str)
@@ -96,7 +110,10 @@ class RunWorker(QThread):
             snapshot = profile.read_bytes()
             scanner = load_scanner_settings(profile)
             count = self.workflow.acquisition_count
-            run_timing = RunTiming(self.timing.emit, count(self.values) if count else 1)
+            run_timing = RunTiming(
+                self.timing.emit, count(self.values) if count else 1,
+                report_acquisition=self.acquisition_timing.emit if self.workflow.preset_id == "spds" else None,
+            )
             controller_for_offsets = None
             if self.workflow.adjusts_shims:
                 from control_system.marcos.adapter import MarcosAdapter
@@ -156,7 +173,7 @@ class MainWindow(QMainWindow, ResultPlots):
         self._active_mrd = None
         self._displayed_mrd = None
         self._snraware_selection = {}
-        self._snraware_jobs: deque[tuple[Path, AdcSnrawareStream | None]] = deque()
+        self._snraware_jobs: deque[tuple[Path, AdcSnrawareStream | None, str | None]] = deque()
         self._snraware_worker: SnrawareWorker | None = None
         self._active_adc_snraware: AdcSnrawareStream | None = None
         self._closing_snraware = False
@@ -164,6 +181,7 @@ class MainWindow(QMainWindow, ResultPlots):
         self._accepted_run = None
         self._started = 0.0
         self._timing: TimingUpdate | None = None
+        self._acquisition_timing: AcquisitionTiming | None = None
         self._preparation_s = 0.0
         self._preferences = preferences if preferences is not None else QSettings(
             QSettings.Format.NativeFormat, QSettings.Scope.UserScope, "QA", "QA Acquisition",
@@ -235,10 +253,12 @@ class MainWindow(QMainWindow, ResultPlots):
         self.data_folder_label.setWordWrap(True)
         self.data_folder_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._refresh_data_folder()
+        self.compute_resources = QPushButton("Compute resources…")
+        self.compute_resources.setToolTip("Select the compute resource for SNRAware.")
         self.connect_board = QPushButton("Connect to Red Pitaya")
         self.connect_board.setToolTip("Start MaRCoS on the configured board and reload its FPGA. Use while the board is idle.")
         self.board_status = QLabel("Checking MaRCoS status…")
-        self.board_status.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.board_status.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.board_status.setMaximumWidth(260)
         self.run_button = QPushButton("Run")
         self.run_button.setObjectName("runButton")
@@ -259,7 +279,7 @@ class MainWindow(QMainWindow, ResultPlots):
         self.nominal_b_label = QLabel()
         self.elapsed_label = QLabel("Elapsed: —")
         self.preparation_label = QLabel()
-        self.preparation_label.setToolTip("Controller preparation time, summed across acquisitions in a routine.")
+        self.preparation_label.setToolTip("Controller preparation time. SPDS shows each image separately.")
         self.preparation_label.hide()
         self.status_label = QLabel("Ready")
         self.result_label = QLabel()
@@ -378,8 +398,9 @@ class MainWindow(QMainWindow, ResultPlots):
         header.addWidget(self.view_profile_button)
         header.addWidget(self.choose_folder_button)
         header.addWidget(self.data_folder_label, 1)
-        header.addWidget(self.board_status)
+        header.addWidget(self.compute_resources)
         header.addWidget(self.connect_board)
+        header.addWidget(self.board_status)
 
         run_panel = QFrame()
         run_panel.setObjectName("runPanel")
@@ -471,6 +492,7 @@ class MainWindow(QMainWindow, ResultPlots):
         self.result_acquisition.currentIndexChanged.connect(self._show_acquisition)
         self.view_profile_button.clicked.connect(self._view_scanner_profile)
         self.choose_folder_button.clicked.connect(self._choose_data_folder)
+        self.compute_resources.clicked.connect(self._choose_compute_resources)
         self.connect_board.clicked.connect(self._connect_red_pitaya)
         self.preview_button.clicked.connect(self._preview_sequence)
         self.run_button.clicked.connect(self._run)
@@ -519,7 +541,7 @@ class MainWindow(QMainWindow, ResultPlots):
         self._refresh_queue()
 
     def _custom_parameter_text(self):
-        parameters = {key: field.text() for key, field in self._fields.items()}
+        parameters = {key: _form_field_text(field) for key, field in self._fields.items()}
         if "inversion_spoiler_flattop" in parameters and not parameters["inversion_time"].strip():
             spoiler = next(field for field in self.workflow.parameters
                            if field.key == "inversion_spoiler_flattop")
@@ -637,7 +659,7 @@ class MainWindow(QMainWindow, ResultPlots):
             field = self._fields[key]
             text = parameters.get(key, "")
             with QSignalBlocker(field):
-                field.setText(text)
+                _set_form_field_text(field, text)
             needs_review = from_mrd and (key not in parameters or not self._valid_parameter_text(parameter, text))
             if needs_review:
                 self._import_pending.add(key)
@@ -687,7 +709,7 @@ class MainWindow(QMainWindow, ResultPlots):
                 continue
             field = self._fields[parameter.key]
             with QSignalBlocker(field):
-                field.setText(value)
+                _set_form_field_text(field, value)
             self._import_pending.remove(parameter.key)
             self._mark_import_field(field, False)
         self._refresh_inputs()
@@ -781,12 +803,20 @@ class MainWindow(QMainWindow, ResultPlots):
                     parameter.parse(text)
                 except ValueError:
                     text = None
-            field = QLineEdit(text if isinstance(text, str) else parameter.initial_text())
-            field.setObjectName(parameter.key)
+            text = text if isinstance(text, str) else parameter.initial_text()
             is_path = parameter.kind in ("seq_file", "directory")
-            if parameter.default is None and (is_path or parameter.kind in ("number", "tuple", "number_or_tuple")):
-                field.setPlaceholderText("Required")
-            field.textChanged.connect(lambda text, parameter=parameter: self._custom_field_changed(parameter, text))
+            if parameter.key == "start_from_zero":
+                field = QCheckBox()
+                field.setAccessibleName(parameter.label)
+                _set_form_field_text(field, text)
+                field.toggled.connect(lambda checked, parameter=parameter:
+                                      self._custom_field_changed(parameter, str(checked)))
+            else:
+                field = QLineEdit(text)
+                if parameter.default is None and (is_path or parameter.kind in ("number", "tuple", "number_or_tuple")):
+                    field.setPlaceholderText("Required")
+                field.textChanged.connect(lambda text, parameter=parameter: self._custom_field_changed(parameter, text))
+            field.setObjectName(parameter.key)
             self._fields[parameter.key] = field
             if is_path:
                 row = QHBoxLayout()
@@ -825,6 +855,28 @@ class MainWindow(QMainWindow, ResultPlots):
             field.setText(selected)
 
     @Slot(bool)
+    def _choose_compute_resources(self):
+        try:
+            resources = available_snraware_resources()
+        except (OSError, RuntimeError, ValueError) as error:
+            QMessageBox.warning(self, "Compute resources", str(error))
+            return
+        selected = self._preferences.value(_SNRAWARE_RESOURCE_PREFERENCE)
+        keys = [None, *(resource.key for resource in resources)]
+        labels = [DEFAULT_RESOURCE_LABEL, *(resource.label for resource in resources)]
+        index = keys.index(selected) if selected in keys else 0
+        label, accepted = QInputDialog.getItem(
+            self, "Compute resources", "SNRAware tool", labels, index, False,
+        )
+        if accepted:
+            key = keys[labels.index(label)]
+            if key is None:
+                self._preferences.remove(_SNRAWARE_RESOURCE_PREFERENCE)
+            else:
+                self._preferences.setValue(_SNRAWARE_RESOURCE_PREFERENCE, key)
+            self._preferences.sync()
+            self.compute_resources.setToolTip(f"SNRAware tool: {label}")
+
     def _remember_snraware(self, checked):
         workflow = self._execution_workflow()
         if workflow is not None:
@@ -872,7 +924,7 @@ class MainWindow(QMainWindow, ResultPlots):
         values = {}
         for parameter in self.workflow.parameters:
             try:
-                values[parameter.key] = parameter.parse(self._fields[parameter.key].text())
+                values[parameter.key] = parameter.parse(_form_field_text(self._fields[parameter.key]))
             except ValueError:
                 continue
         if not self._using_saved():
@@ -944,6 +996,7 @@ class MainWindow(QMainWindow, ResultPlots):
         self.status_label.setToolTip("")
         self.elapsed_label.setText("Elapsed: —")
         self._timing = None
+        self._acquisition_timing = None
         self._preparation_s = 0.0
         self.preparation_label.clear()
         self.preparation_label.hide()
@@ -1167,7 +1220,8 @@ class MainWindow(QMainWindow, ResultPlots):
                         workflow.calibration and self.pause_calibration.isChecked(),
                         snraware=(workflow.snraware_default is not None and self.snraware_check.isEnabled()
                                   and self.snraware_check.isChecked()),
-                        estimate_s=estimate_s, preset_name=preset_name)
+                        estimate_s=estimate_s, preset_name=preset_name,
+                        snraware_resource=self._preferences.value(_SNRAWARE_RESOURCE_PREFERENCE))
         if self._worker is not None or self._queued_jobs:
             self._queued_jobs.append(job)
             self._advance_queue()
@@ -1197,7 +1251,8 @@ class MainWindow(QMainWindow, ResultPlots):
         self._active_mrd = None
         self._clear_result(job.workflow)
         self._set_progress(None)
-        self.status_label.setText("Preparing…")
+        per_image = job.workflow.preset_id == "spds"
+        self.status_label.setText("Preparing SPDS plan…" if per_image else "Preparing…")
         self._started = monotonic()
         self._update_elapsed()
         self._timer.start()
@@ -1211,7 +1266,10 @@ class MainWindow(QMainWindow, ResultPlots):
         self._worker.mrd_opened.connect(self._mrd_opened, Qt.ConnectionType.QueuedConnection)
         self._worker.received_window.connect(self._remember_parameters, Qt.ConnectionType.SingleShotConnection)
         self._worker.timing.connect(self._update_timing)
-        self._worker.preparation_timing.connect(self._update_preparation)
+        if per_image:
+            self._worker.acquisition_timing.connect(self._update_acquisition_timing)
+        else:
+            self._worker.preparation_timing.connect(self._update_preparation)
         self._worker.completed.connect(self._complete)
         self._worker.failed.connect(self._fail)
         self._worker.finished.connect(self._worker_finished)
@@ -1251,7 +1309,7 @@ class MainWindow(QMainWindow, ResultPlots):
             stream.add(index, image)
             if self._active_adc_snraware is None:
                 self._active_adc_snraware = stream
-                self._queue_snraware(self._active_mrd, stream)
+                self._queue_snraware(self._active_mrd, stream, resource=self._active_job.snraware_resource)
         self.status_label.setToolTip(progress.detail)
         if progress.total:
             self._set_progress(min(99, 100 * progress.completed // progress.total))
@@ -1295,7 +1353,8 @@ class MainWindow(QMainWindow, ResultPlots):
         if view.figure is not None:
             self._render_figure(view.figure)
         elif view.denoised_image is not None:
-            self._render_comparison(view.image, view.denoised_image, view.snraware_qc)
+            self._render_comparison(view.image, view.denoised_image, view.snraware_qc,
+                                    q_corrected=view.q_corrected_image)
         elif view.image is not None:
             self._render_image(view.image)
         else:
@@ -1387,6 +1446,8 @@ class MainWindow(QMainWindow, ResultPlots):
         self._timer.stop()
         if self._timing is not None:
             self._timing = replace(self._timing, expected_end=None, pending_s=0.0)
+        if self._acquisition_timing is not None:
+            self._acquisition_timing = replace(self._acquisition_timing, phase="ended", started_at=None, expected_end=None)
         self._update_elapsed()
         self._worker = None
         job, self._active_job = self._active_job, None
@@ -1413,7 +1474,7 @@ class MainWindow(QMainWindow, ResultPlots):
             )
             self._interrupted_runs.append(InterruptedRun(job, status, detail, self._active_mrd))
         elif adc_stream is None and job.snraware and self._active_mrd is not None:
-            self._queue_snraware(self._active_mrd)
+            self._queue_snraware(self._active_mrd, resource=job.snraware_resource)
         if self._queued_jobs:
             if interrupted:
                 self._queue_hold = "interrupted"
@@ -1427,16 +1488,17 @@ class MainWindow(QMainWindow, ResultPlots):
         if self._queued_jobs and self._queue_hold is None:
             QTimer.singleShot(0, self, self._advance_queue)
 
-    def _queue_snraware(self, path: Path, adc_stream: AdcSnrawareStream | None = None):
-        self._snraware_jobs.append((path, adc_stream))
+    def _queue_snraware(self, path: Path, adc_stream: AdcSnrawareStream | None = None,
+                        *, resource: str | None = None):
+        self._snraware_jobs.append((path, adc_stream, resource))
         self._update_snraware_status(path, "SNRAware queued…")
         self._advance_snraware()
 
     def _advance_snraware(self):
         if self._snraware_worker is not None or not self._snraware_jobs:
             return
-        path, adc_stream = self._snraware_jobs.popleft()
-        worker = SnrawareWorker(path, self, adc_stream=adc_stream)
+        path, adc_stream, resource = self._snraware_jobs.popleft()
+        worker = SnrawareWorker(path, self, adc_stream=adc_stream, resource=resource)
         self._snraware_worker = worker
         worker.status.connect(self._update_snraware_status)
         worker.comparison.connect(self._add_snraware_comparison)
@@ -1469,20 +1531,53 @@ class MainWindow(QMainWindow, ResultPlots):
     @Slot(object)
     def _update_timing(self, timing: TimingUpdate):
         self._timing = timing
-        if (timing.active_since is not None and self._worker is not None
+        if (self._acquisition_timing is None and timing.active_since is not None and self._worker is not None
                 and not self._worker.control.requested):
             self.status_label.setText("Running…")
         self._update_elapsed()
 
+    @Slot(object)
+    def _update_acquisition_timing(self, timing: AcquisitionTiming):
+        self._acquisition_timing = timing
+        if (self._worker is not None and not self._worker.control.requested
+                and not self._active_success and not self._active_failure and timing.phase != "ended"):
+            label = f"Image {'AB'[timing.index]}"
+            messages = {
+                "preparing": f"Preparing {label}…",
+                "starting": f"Starting {label}…",
+                "running": f"Running {label}…",
+                "processing": f"Reconstructing {label}{' and field map' if timing.index == 1 else ''}…",
+            }
+            self.status_label.setText(messages[timing.phase])
+        self._update_elapsed()
+
+    def _update_spds_elapsed(self, timing: AcquisitionTiming, now: float, stopping: bool):
+        if timing.started_at is not None:
+            text = f"Elapsed: {_format_run_time(max(0.0, now - timing.started_at))}"
+            if timing.expected_end is not None and not stopping:
+                remaining = max(0.0, timing.expected_end - now)
+                text += f"  ·  Remaining: {_format_run_time(remaining)}"
+        else:
+            text = "  ·  ".join(f"Image {letter}: {_format_run_time(seconds)}"
+                                for letter, seconds in zip("AB", timing.elapsed_s)) or "Elapsed: —"
+        self.elapsed_label.setText(text)
+        preparation = "  ·  ".join(f"{letter}: {_format_run_time(seconds)}"
+                                   for letter, seconds in zip("AB", timing.preparation_s))
+        self.preparation_label.setText(f"Preparation {preparation}" if preparation else "")
+        self.preparation_label.setVisible(bool(preparation))
+
     def _update_elapsed(self):
         now = monotonic()
-        timing = self._timing
-        elapsed_s = timing.elapsed_s(now) if timing is not None else None
-        text = f"Elapsed: {_format_run_time(now - self._started if elapsed_s is None else elapsed_s)}"
-        if (elapsed_s is not None and (timing.expected_end is not None or timing.pending_s > 0)
-                and not (self._worker is not None and self._worker.control.requested)):
-            text += f"  ·  Remaining: {_format_run_time(timing.remaining_s(now))}"
-        self.elapsed_label.setText(text)
+        stopping = self._worker is not None and self._worker.control.requested
+        if self._acquisition_timing is not None:
+            self._update_spds_elapsed(self._acquisition_timing, now, stopping)
+        else:
+            timing = self._timing
+            elapsed_s = timing.elapsed_s(now) if timing is not None else None
+            text = f"Elapsed: {_format_run_time(now - self._started if elapsed_s is None else elapsed_s)}"
+            if (elapsed_s is not None and (timing.expected_end is not None or timing.pending_s > 0) and not stopping):
+                text += f"  ·  Remaining: {_format_run_time(timing.remaining_s(now))}"
+            self.elapsed_label.setText(text)
         self._refresh_queue_estimate(now)
 
     @Slot(float)

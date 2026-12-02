@@ -150,6 +150,7 @@ class ResultView:
     axis_views: tuple[tuple[str, ResultView], ...] = ()
     denoised_image: Image | None = None
     snraware_qc: tuple[tuple[str, SnrawareQC], ...] = ()
+    q_corrected_image: Image | None = None
 
 
 @dataclass(frozen=True)
@@ -178,6 +179,7 @@ class VolumeView:
     orthogonal_planes: bool = False
     comparison_key: int | str | None = None
     field_peak_to_peak_ppm: float | None = None
+    field_map_label: str | None = None
 
     def plane(self, index: int, *, kspace: bool, phase: bool = False,
               comparison: SnrawareComparison | None = None) -> ResultView:
@@ -202,15 +204,22 @@ class VolumeView:
         elif self.field_map_levels is not None:
             width, height = (dimension * 1000 for dimension in self.fov_m[:2])
             low, high = (value * 1e6 for value in self.field_map_levels)
+            if self.field_map_label is None:
+                label = "ΔB₀ (µT)"
+                ticks = (low, low / 2, 0., high / 2, high)
+                colors = "CET-D1"
+                ppm = self.field_peak_to_peak_ppm
+                if ppm is None:
+                    details.append("Peak-to-peak ΔB₀ unavailable")
+                else:
+                    details.append(f"Peak-to-peak ΔB₀ {ppm:.4g} ppm (whole map)")
+            else:
+                label = self.field_map_label
+                ticks = tuple(map(float, np.linspace(low, high, 5)))
+                colors = "viridis"
             image = Image(self.sequence_label, f"{self.axes[0]} (mm)", f"{self.axes[1]} (mm)",
                           (-width / 2, -height / 2, width, height), self.image[index] * 1e6, (low, high),
-                          colorbar_label="ΔB₀ (µT)", colorbar_ticks=(low, low / 2, 0., high / 2, high),
-                          color_map="CET-D1", colorbar_fit_labels=True)
-            ppm = self.field_peak_to_peak_ppm
-            if ppm is None:
-                details.append("Peak-to-peak ΔB₀ unavailable")
-            else:
-                details.append(f"Peak-to-peak ΔB₀ {ppm:.4g} ppm (whole map)")
+                          colorbar_label=label, colorbar_ticks=ticks, color_map=colors, colorbar_fit_labels=True)
             if not np.isfinite(self.image[index]).any():
                 details.append("No valid field estimates on this slice")
         elif phase:
@@ -237,14 +246,20 @@ class VolumeView:
         view = ResultView((), " · ".join(details), self.effective_sampling, image)
         if comparison is None or kspace or phase or self.partial:
             return view
-        if self.adc_map:
-            values = comparison.image[index] * 1000
-            levels = image.levels
-        else:
-            values = np.abs(comparison.image[index])
-            levels = (0, float(values.max()) or 1)
-        return replace(view, denoised_image=replace(image, magnitude=values, levels=levels),
-                       snraware_qc=comparison.qc)
+
+        def project(volume):
+            if self.adc_map:
+                values = volume[index] * 1000
+                levels = image.levels
+            else:
+                values = np.abs(volume[index])
+                levels = (0, float(values.max()) or 1)
+            return replace(image, magnitude=values, levels=levels)
+
+        raw = image if comparison.raw is None else project(comparison.raw)
+        corrected = None if comparison.q_corrected is None else project(comparison.q_corrected)
+        return replace(view, image=raw, q_corrected_image=corrected,
+                       denoised_image=project(comparison.image), snraware_qc=comparison.qc)
 
 
 @dataclass(frozen=True)
@@ -438,7 +453,7 @@ def _run_calibration(execution: Execution, values: Values, *, echo=False) -> Run
     path, calibration = _save_run(execution, name, lambda path: run_find_larmor_mrd(
         execution.controller, path, sequence_name=name, reference_frequency_hz=execution.scanner.larmor_hz,
         spectrum_to_rf_sign=execution.spectrum_sign, n_acquisitions=acquisitions,
-        experiment_name=execution.settings.experiment_name, on_window=receive, on_iteration=show_iteration,
+        on_window=receive, on_iteration=show_iteration,
         **fid_values,
     ))
     final = calibration.steps[-1]

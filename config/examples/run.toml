@@ -5,5 +5,3 @@ controller = "example"
 # Paths can be absolute or relative to the repository root.
 # The desktop uses the repository's data/ folder when empty.
 data_dir = "data"
-# Optional label for the future acquisition writer.
-experiment_name = ""

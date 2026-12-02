@@ -16,8 +16,7 @@ A checkout without a local run file uses the example controller by default.
 
 Set `[output].data_dir` to an absolute path on the acquisition PC or a path
 relative to the repository root. The run example uses `data` for the
-repository's `data/` folder. `experiment_name` is an optional label stored
-in the MRD header. QA creates missing output directories before acquisition.
+repository's `data/` folder. QA creates missing output directories before acquisition.
 The CLI defaults to offline preparation. Passing `--mode run` starts an
 acquisition with the selected controller, writes one binary MRD file and
 reports its path. A failed run preserves the complete windows already received.

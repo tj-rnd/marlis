@@ -56,10 +56,13 @@ class SnrawareQCDialog(QDialog):
         _, report = self._reports[selected]
         label, canvas = self._panels[tab]
         canvas.figure.clear()
+        canonical = report.denoising.redeem_measures is not None
         if tab == 0:
-            detail = _normalization_figure(canvas.figure, report.normalization)
+            renderer = _redeem_normalization_figure if canonical else _normalization_figure
+            detail = renderer(canvas.figure, report.normalization)
         else:
-            detail = _denoising_figure(canvas.figure, report.denoising)
+            renderer = _redeem_denoising_figure if canonical else _denoising_figure
+            detail = renderer(canvas.figure, report.denoising)
         label.setText(detail)
         self._loaded[tab] = selected
         canvas.draw_idle()
@@ -140,3 +143,95 @@ def _denoising_figure(figure, qc):
     if qc.inference_seconds is not None:
         metrics.append(f"Inference {qc.inference_seconds:.1f} s")
     return "\n".join((" · ".join(metrics), *qc.warnings))
+
+
+def _redeem_normalization_figure(figure, qc):
+    background = qc.redeem_background
+    if background is None:
+        noise, profile = figure.subplots(1, 2)
+    else:
+        grid = figure.add_gridspec(6, 2)
+        noise = figure.add_subplot(grid[:3, 0])
+        profile = figure.add_subplot(grid[3:, 0])
+        for row, name in enumerate(("real", "imaginary", "magnitude")):
+            axis = figure.add_subplot(grid[2 * row:2 * row + 2, 1])
+            component = background["histograms"][name]
+            counts, edges = component["counts"], component["edges"]
+            axis.stairs(counts, edges, color="#16746c", label="Background")
+            expected = component["expected_unit_noise_counts"]
+            if expected is not None:
+                axis.plot(
+                    (np.asarray(edges[:-1]) + edges[1:]) / 2, expected,
+                    color="tab:orange", label="Unit-noise reference",
+                )
+                if row == 0:
+                    axis.legend()
+            axis.set(
+                title=f"{name.capitalize()} · mean {component['mean']:.3g} · SD {component['sd']:.3g}",
+                ylabel="Count",
+            )
+            if row == 2:
+                axis.set_xlabel("Normalized intensity")
+
+    readout_label = "Readout bin (REDEEM order)"
+    noise.plot(qc.mean_magnitude, label="Measured mean")
+    noise.plot(qc.fitted_mean_magnitude, label="Applied fit")
+    noise.set(title="Noise readout profile", xlabel=readout_label, ylabel="Magnitude (ADC units)")
+    noise.legend()
+    profile.plot(qc.relative_profile)
+    profile.axhline(1, color="0.6", linestyle=":")
+    profile.set(title="Relative noise profile q(x)", xlabel=readout_label, ylabel="Amplitude factor")
+
+    metrics = [f"{qc.noise_count} noise readouts", f"{qc.measured_fraction:.1%} Cartesian support",
+               f"Image component noise scale {qc.sigma_image:.4g}"]
+    if background is None:
+        metrics.append("Background region unavailable")
+    return "\n".join((" · ".join(metrics), *qc.warnings))
+
+
+_REDEEM_CORRELATION_SERIES = (
+    ("correlation", "Combined"), ("real_correlation", "Real"), ("imaginary_correlation", "Imaginary"),
+)
+
+
+def _redeem_denoising_figure(figure, qc):
+    grid = figure.add_gridspec(3, 2, height_ratios=(1, 1, 0.9))
+    image = figure.add_subplot(grid[:2, 0])
+    correlation = figure.add_subplot(grid[0, 1])
+    moran = figure.add_subplot(grid[1, 1], sharex=correlation)
+    table = figure.add_subplot(grid[2, :])
+    slice_number = qc.slice_index + 1
+    rendered = image.imshow(np.abs(qc.residual_middle), cmap="magma", origin="lower")
+    image.set(title=f"Residual magnitude · slice {slice_number}", xticks=[], yticks=[])
+    figure.colorbar(rendered, ax=image, shrink=0.8)
+
+    metrics = qc.redeem_measures["full"]
+    slices = np.arange(1, len(metrics["correlation"]["per_slice"]) + 1)
+    for name, label in _REDEEM_CORRELATION_SERIES:
+        correlation.plot(slices, np.asarray(metrics[name]["per_slice"], dtype=float), label=label)
+    correlation.set(title="Output–residual correlation", ylabel="Absolute Pearson r")
+    correlation.legend()
+    moran.plot(slices, np.asarray(metrics["moran_i"]["per_slice"], dtype=float))
+    moran.set(title="Moran’s I · magnitude residual", xlabel="Slice", ylabel="Moran’s I")
+    for axis in (correlation, moran):
+        axis.axvline(slice_number, color="0.5", linestyle=":")
+        axis.grid(alpha=0.25)
+
+    rows = []
+    for name, label in (*_REDEEM_CORRELATION_SERIES, ("moran_i", "Moran’s I")):
+        row = metrics[name]
+        values = (row["per_slice"][qc.slice_index], row["mean"], row["sd"])
+        formatted = ["—" if value is None else f"{value:.3g}" for value in values]
+        rows.append((label, *formatted, f"{row['valid_slices']}/{row['total_slices']}"))
+    table.set_axis_off()
+    table.table(
+        cellText=rows, colLabels=("Metric", "Slice", "Mean", "SD", "Valid slices"),
+        cellLoc="center", loc="center",
+    )
+
+    details = ["Residual = model input − model output"]
+    if qc.run_id is not None:
+        details.append(f"Tyger run {qc.run_id}")
+    if qc.inference_seconds is not None:
+        details.append(f"Inference {qc.inference_seconds:.1f} s")
+    return "\n".join((" · ".join(details), *qc.warnings))

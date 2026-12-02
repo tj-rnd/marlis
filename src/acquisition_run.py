@@ -60,7 +60,6 @@ def _configured_output(sequence: Sequence, settings: RunSettings) -> MrdOutput:
     header = mrd.Header(measurement_information=mrd.MeasurementInformationType(
         measurement_id=run_id,
         sequence_name=sequence_name if isinstance(sequence_name, str) else "pulseq",
-        series_description=settings.experiment_name or None,
     ))
     return MrdOutput(configured_mrd_path(sequence_name, settings), header)
 

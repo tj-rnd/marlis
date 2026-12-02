@@ -201,12 +201,20 @@ class ResultNavigation(QWidget):
         self._snraware = comparisons
         self._display()
 
-    def _volume_plane(self, volume, index, *, kspace=False, phase=False):
-        return volume.plane(index, kspace=kspace, phase=phase,
-                            comparison=self._snraware.get(volume.comparison_key))
+    def _volume_plane(self, volume, index, *, kspace=False, phase=False, array_order=None):
+        comparison = self._snraware.get(volume.comparison_key)
+        if comparison is not None and array_order is not None:
+            comparison = replace(
+                comparison,
+                image=comparison.image.transpose(array_order),
+                raw=None if comparison.raw is None else comparison.raw.transpose(array_order),
+                q_corrected=None if comparison.q_corrected is None else comparison.q_corrected.transpose(array_order),
+            )
+        return volume.plane(index, kspace=kspace, phase=phase, comparison=comparison)
 
     def _series_plane(self, volume: VolumeView, *, phase: bool) -> ResultView:
         plane = self.plane.currentText() if volume.orthogonal_planes else "XY"
+        array_order = None
         if plane != "XY":
             array_order, spatial_order = _PLANE_ORDERS[plane]
             volume = replace(volume, image=volume.image.transpose(array_order),
@@ -227,7 +235,7 @@ class ResultNavigation(QWidget):
         self.index.setEnabled(count > 1)
         self.index.setAccessibleName(f"{axis} slice")
         self.label.setText(f"{axis} slice {value} / {count}")
-        return self._volume_plane(volume, value - 1, phase=phase)
+        return self._volume_plane(volume, value - 1, phase=phase, array_order=array_order)
 
     def _display(self):
         mode = self.mode.currentIndex()

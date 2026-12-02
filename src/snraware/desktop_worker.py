@@ -18,6 +18,7 @@ from .comparison import SnrawareComparison
 from .mrd_storage import write_snraware_mrd
 from .processing import process_volume
 from .qc_archive import write_snraware_qc
+from .resources import REDEEM_VERSION, resolve_resource
 
 
 class AdcSnrawareStream:
@@ -57,11 +58,14 @@ class SnrawareWorker(QThread):
     status = Signal(object, str)
     comparison = Signal(object, object, object)
 
-    def __init__(self, path, parent=None, *, adc_stream: AdcSnrawareStream | None = None):
+    def __init__(self, path, parent=None, *, adc_stream: AdcSnrawareStream | None = None,
+                 resource: str | None = None):
         super().__init__(parent)
         self.path = path
         self.cancel = Event()
         self.adc_stream = adc_stream
+        self.resource_key = resource
+        self.resource = None
         self._products: dict[int | str, SnrawareComparison] = {}
         self._measurement_id = ""
 
@@ -88,6 +92,10 @@ class SnrawareWorker(QThread):
             saved_path = write_snraware_mrd(
                 self.path, {key: comparison.image for key, comparison in products.items()},
                 expected_measurement_id=self._measurement_id,
+                processing_method=f"REDEEM CORE {REDEEM_VERSION} SNRAware",
+                raw_products={key: item.raw for key, item in products.items() if item.raw is not None},
+                q_corrected_products={key: item.q_corrected for key, item in products.items()
+                                      if item.q_corrected is not None},
             )
         except Exception as error:
             return f"{message} Could not save SNRAware images to MRD: {error}"
@@ -110,20 +118,33 @@ class SnrawareWorker(QThread):
             raise ValueError("The SNRAware source MRD changed or has no measurement ID.")
         self._measurement_id = measurement_id
         options = {"allow_completed_weighting": True} if allow_completed_weighting else {}
-        result = process_volume(run, reconstruction, weighting=weighting, cancel=self.cancel, **options)
+        if self.resource is None:
+            self.resource = resolve_resource(self.resource_key)
+        result = process_volume(
+            run, reconstruction, weighting=weighting, cancel=self.cancel, resource=self.resource,
+            progress=lambda text: self.status.emit(self.path, text), **options,
+        )
         if result.image.shape != reconstruction.image.shape or not np.isfinite(result.image).all():
             raise ValueError("SNRAware returned an invalid image.")
-        comparison = SnrawareComparison(result.image, ((label, result.qc),))
+        source = reconstruction.image
+        q_corrected = result.q_corrected
+        if q_corrected is not None and (q_corrected.shape != source.shape or not np.isfinite(q_corrected).all()):
+            raise ValueError("REDEEM returned an invalid Q-corrected image.")
+        comparison = SnrawareComparison(result.image, ((label, result.qc),), raw=source, q_corrected=q_corrected)
         self._publish(key, comparison)
         return comparison
 
     def _fit_adc(self, b_values, results):
         self.status.emit(self.path, "SNRAware · fitting ADC map…")
-        volumes = (result.image for result in results)
-        b, sorted_volumes = zip(*sorted(zip(b_values, volumes, strict=True), key=lambda entry: entry[0]))
-        adc = fit_adc_map(sorted_volumes, b).values_mm2_per_s
+        b, ordered = zip(*sorted(zip(b_values, results, strict=True), key=lambda entry: entry[0]))
+        raw = fit_adc_map(tuple(item.raw for item in ordered), b).values_mm2_per_s
+        corrected = tuple(item.q_corrected for item in ordered)
+        q_map = None
+        if all(volume is not None for volume in corrected):
+            q_map = fit_adc_map(corrected, b).values_mm2_per_s
+        adc = fit_adc_map(tuple(item.image for item in ordered), b).values_mm2_per_s
         reports = tuple(report for result in results for report in result.qc)
-        self._publish("adc", SnrawareComparison(adc, reports))
+        self._publish("adc", SnrawareComparison(adc, reports, raw=raw, q_corrected=q_map))
 
     def _process_adc_stream(self, stream: AdcSnrawareStream) -> str:
         b_values, results, failures = [], [], []
@@ -136,7 +157,7 @@ class SnrawareWorker(QThread):
             index, image = update
             volume = f"volume {index + 1} of {stream.total}"
             label = f"b = {image.central_b:.3f} s/mm²"
-            self.status.emit(self.path, f"SNRAware · processing {volume} on Tyger TEP…")
+            self.status.emit(self.path, f"SNRAware · processing {volume}…")
             try:
                 comparison = self._predict(
                     read_mrd(self.path), image.reconstruction, index, label, weighting=index,
@@ -176,7 +197,7 @@ class SnrawareWorker(QThread):
             reconstruct = reconstruct_rare_mrd if sequence == "rare" else reconstruct_dwi_mrd
             reconstruction = reconstruct(run)
             if not self.cancel.is_set():
-                self.status.emit(self.path, "SNRAware · processing image on Tyger TEP…")
+                self.status.emit(self.path, "SNRAware · processing image…")
                 self._predict(run, reconstruction, 0, sequence.upper())
             return
         if sequence not in ("adc_map", "rapid"):
@@ -195,7 +216,7 @@ class SnrawareWorker(QThread):
                 if direction == 0:
                     label += " · Start" if index == 0 else " · End"
                 label = f"{direction_label(direction)} · {label}"
-            self.status.emit(self.path, f"SNRAware · processing volume {index + 1} of {len(images)} on Tyger TEP…")
+            self.status.emit(self.path, f"SNRAware · processing volume {index + 1} of {len(images)}…")
             results.append(self._predict(run, image.reconstruction, index, label, weighting=index))
         if self.cancel.is_set():
             return
@@ -204,9 +225,15 @@ class SnrawareWorker(QThread):
             self._fit_adc(b_values, results)
         else:
             self.status.emit(self.path, "SNRAware · fitting ADC maps…")
-            volumes = [result.image for result in results]
-            maps = analyze_rapid(volumes, direction_ids, b_values).directional_maps
-            for direction, adc in enumerate(maps, 1):
+            raw_maps = analyze_rapid([item.raw for item in results], direction_ids, b_values).directional_maps
+            denoised_maps = analyze_rapid([item.image for item in results], direction_ids, b_values).directional_maps
+            corrected = [item.q_corrected for item in results]
+            if all(volume is not None for volume in corrected):
+                q_maps = analyze_rapid(corrected, direction_ids, b_values).directional_maps
+            else:
+                q_maps = (None,) * len(denoised_maps)
+            stages = zip(raw_maps, q_maps, denoised_maps, strict=True)
+            for direction, (raw, q_map, adc) in enumerate(stages, 1):
                 reports = tuple(report for entry, result in zip(direction_ids, results, strict=True)
                                 if entry in (0, direction) for report in result.qc)
-                self._publish(f"adc-{direction}", SnrawareComparison(adc, reports))
+                self._publish(f"adc-{direction}", SnrawareComparison(adc, reports, raw=raw, q_corrected=q_map))

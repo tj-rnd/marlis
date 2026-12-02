@@ -469,7 +469,8 @@ class _HistoryViewer(QDialog, ResultPlots):
         if view.figure is not None:
             self._render_figure(view.figure)
         elif view.denoised_image is not None:
-            self._render_comparison(view.image, view.denoised_image, view.snraware_qc)
+            self._render_comparison(view.image, view.denoised_image, view.snraware_qc,
+                                    q_corrected=view.q_corrected_image)
         elif view.image is not None:
             self._render_image(view.image)
         else:

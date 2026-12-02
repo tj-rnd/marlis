@@ -15,10 +15,16 @@ from mrd_io.binary import _append_mrd_images_atomically
 
 
 _PRODUCT = "qa.snraware.product.v1"
+_STAGED_PRODUCT = "qa.snraware.product.v2"
+_STAGE = "qa.snraware.stage"
+_RAW_RECORD = "qa.snraware.native_raw_image_record"
+_STAGE_LABELS = {"raw": "Raw", "q_corrected": "Q-corrected", "snraware": "SNRAware"}
+_STAGES = tuple(_STAGE_LABELS)
 _UNITS = "qa.snraware.units"
 _SOURCE_ID = "qa.snraware.source_measurement_id"
 _SOURCE_SHA = "qa.snraware.source_sha256"
 _SOURCE_NAME = "qa.snraware.source_filename"
+_METHOD = "qa.snraware.processing_method"
 _AXES = "qa.snraware.read_ph1_ph2_axes"
 _VOLUME_UNITS = "source ADC units"
 _ADC_UNITS = "mm2/s"
@@ -127,28 +133,42 @@ def _layout(header, status, count, readouts):
     return _Layout(info.measurement_id, shape, axes, fov, requested, dwells, maps)
 
 
-def _image(layout, key, data, index, source, digest):
+def _image_values(layout, key, data):
     values = np.asarray(data)
     is_volume = type(key) is int
     if (values.shape != layout.shape or np.iscomplexobj(values) != is_volume
             or not is_volume and values.dtype.kind != "f"):
         raise ValueError(f"SNRAware product {key!r} has the wrong image shape or type.")
     with np.errstate(over="ignore", invalid="ignore"):
-        values = np.ascontiguousarray(values[None], dtype=np.complex64 if is_volume else np.float32)
+        return np.ascontiguousarray(values[None], dtype=np.complex64 if is_volume else np.float32)
+
+
+def _image(layout, key, values, index, source, digest, processing_method, *,
+           series_index, stage=None, raw_record=None):
+    is_volume = type(key) is int
     metadata = {
-        _PRODUCT: [mrd.ImageMetaValue.Int64(key) if is_volume else mrd.ImageMetaValue.String(key)],
+        _PRODUCT if stage is None else _STAGED_PRODUCT: [
+            mrd.ImageMetaValue.Int64(key) if is_volume else mrd.ImageMetaValue.String(key),
+        ],
         _UNITS: [mrd.ImageMetaValue.String(_VOLUME_UNITS if is_volume else _ADC_UNITS)],
         _SOURCE_ID: [mrd.ImageMetaValue.String(layout.measurement_id)],
         _SOURCE_SHA: [mrd.ImageMetaValue.String(digest)],
         _SOURCE_NAME: [mrd.ImageMetaValue.String(source)],
         _AXES: [mrd.ImageMetaValue.String(layout.axes)],
     }
+    if stage is not None:
+        metadata[_STAGE] = [mrd.ImageMetaValue.String(stage)]
+        description = _STAGE_LABELS[stage] if is_volume else f"{_STAGE_LABELS[stage]} ADC"
+        metadata["SeriesDescription"] = [mrd.ImageMetaValue.String(description)]
+    if raw_record is not None:
+        metadata[_RAW_RECORD] = [mrd.ImageMetaValue.Int64(raw_record)]
+    if processing_method is not None and stage in (None, "snraware"):
+        metadata[_METHOD] = [mrd.ImageMetaValue.String(processing_method)]
     directions = layout.directions()
     return mrd.Image(
         head=mrd.ImageHeader(
             image_type=mrd.ImageType.COMPLEX if is_volume else mrd.ImageType.REAL,
-            image_index=index, set=key if is_volume else None,
-            image_series_index=_VOLUME_SERIES if is_volume else _ADC_SERIES,
+            image_index=index, set=key if is_volume else None, image_series_index=series_index,
             field_of_view=layout.field_of_view_mm(key), position=np.zeros(3, dtype=np.float32),
             col_dir=directions[0], line_dir=directions[1], slice_dir=directions[2],
         ),
@@ -156,23 +176,91 @@ def _image(layout, key, data, index, source, digest):
     )
 
 
+def _is_archived(image):
+    return _PRODUCT in image.meta or _STAGED_PRODUCT in image.meta
+
+
+def _series_origin(images):
+    previous = max((image.head.image_series_index or 0 for image in images), default=0)
+    if previous + 2 * len(_STAGE_LABELS) >= (1 << 32):
+        raise ValueError("The MRD has no available series indices for SNRAware products.")
+    return previous + 1
+
+
+def _series_index(origin, stage, key):
+    if stage is None:
+        return _VOLUME_SERIES if type(key) is int else _ADC_SERIES
+    return origin + 2 * _STAGES.index(stage) + int(type(key) is str)
+
+
+def _matches_geometry(layout, key, image, *, native=False):
+    volume = type(key) is int
+    expected_set = key if volume else None
+    matching_set = (image.head.set == expected_set or
+                    native and volume and key == 0 and len(layout.dwells_s) == 1 and image.head.set is None)
+    return (image.data.shape == (1, *layout.shape)
+            and image.data.dtype == np.dtype(np.complex64 if volume else np.float32)
+            and image.head.image_type == (mrd.ImageType.COMPLEX if volume else mrd.ImageType.REAL)
+            and matching_set
+            and np.array_equal(image.head.field_of_view, layout.field_of_view_mm(key))
+            and np.array_equal((image.head.col_dir, image.head.line_dir, image.head.slice_dir), layout.directions())
+            and (not native or np.array_equal(image.head.position, (0, 0, 0))))
+
+
+def _native_raw_record(layout, key, values, images):
+    # A native ADC map has no standard weighting/direction field. Only a
+    # uniquely identifiable complex source volume can stand in for Raw.
+    if type(key) is not int:
+        return None
+    matches = [
+        index for index, image in enumerate(images)
+        if _matches_geometry(layout, key, image, native=True) and np.array_equal(image.data, values)
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
 def write_snraware_mrd(path: str | Path, products: Mapping[int | str, NDArray], *,
-                      expected_measurement_id: str | None = None) -> Path:
-    """Atomically add available SNRAware image series to a closed acquisition MRD."""
-    if not products:
+                      expected_measurement_id: str | None = None,
+                      processing_method: str | None = None,
+                      raw_products: Mapping[int | str, NDArray] | None = None,
+                      q_corrected_products: Mapping[int | str, NDArray] | None = None) -> Path:
+    """Atomically add available phase-preserving volume and ADC stages to a closed QA MRD."""
+    staged = raw_products is not None or q_corrected_products is not None
+    if staged:
+        groups = {"raw": raw_products or {}, "q_corrected": q_corrected_products or {}, "snraware": products}
+    else:
+        groups = {None: products}
+    if not any(groups.values()):
         raise ValueError("At least one SNRAware image is required.")
     source = Path(path)
     readouts = _ReadoutGeometry()
+    original_images = []
 
     def check_source_image(image):
-        if _PRODUCT in image.meta:
+        if _is_archived(image):
             raise ValueError("The source MRD already contains SNRAware images.")
+        if staged:
+            original_images.append(image)
 
     def build_images(header, status, count, digest):
         layout = _layout(header, status, count, readouts)
-        layout.validate_keys(products)
-        for index, (key, values) in enumerate(products.items()):
-            yield _image(layout, key, values, index, source.name, digest)
+        for group in groups.values():
+            layout.validate_keys(group)
+        origin = _series_origin(original_images) if staged else 0
+        references = {}
+        index = 0
+        for stage, group in groups.items():
+            for key, data in group.items():
+                values = _image_values(layout, key, data)
+                if stage == "raw" and (key in groups["q_corrected"] or key in products):
+                    existing = _native_raw_record(layout, key, values, original_images)
+                    if existing is not None:
+                        references[key] = existing
+                        continue
+                yield _image(layout, key, values, index, source.name, digest, processing_method,
+                             series_index=_series_index(origin, stage, key),
+                             stage=stage, raw_record=references.pop(key, None))
+                index += 1
 
     _append_mrd_images_atomically(source, build_images, readouts.add, check_source_image,
                                   expected_measurement_id=expected_measurement_id)
@@ -186,41 +274,78 @@ def _meta(image, name, value_type):
     return values[0].value
 
 
-def read_snraware_images(run: MrdRun) -> dict[int | str, NDArray]:
-    """Read archived products in QA display order, keyed by source weighting or map."""
-    images = [image for image in run.images if _PRODUCT in image.meta]
+def _provenance(layout, image):
+    digest = _meta(image, _SOURCE_SHA, mrd.ImageMetaValue.String)
+    name = _meta(image, _SOURCE_NAME, mrd.ImageMetaValue.String)
+    if (_meta(image, _SOURCE_ID, mrd.ImageMetaValue.String) != layout.measurement_id
+            or _meta(image, _AXES, mrd.ImageMetaValue.String) != layout.axes
+            or not re.fullmatch("[0-9a-f]{64}", digest) or not name):
+        raise ValueError("Invalid SNRAware source provenance.")
+    return name, digest
+
+
+def read_snraware_stages(run: MrdRun) -> dict[int | str, dict[str, NDArray]]:
+    """Read available stages in QA display order, keyed by source weighting or ADC map."""
+    images = [image for image in run.images if _is_archived(image)]
     if not images:
         return {}
     readouts = _ReadoutGeometry()
     for window in run.acquisitions:
         readouts.add(window)
     layout = _layout(run.header, run.status, len(run.acquisitions), readouts)
-    keys = [_meta(image, _PRODUCT, (mrd.ImageMetaValue.Int64, mrd.ImageMetaValue.String)) for image in images]
-    if len(set(keys)) != len(keys):
-        raise ValueError("Duplicate SNRAware product key.")
-    layout.validate_keys(set(keys))
+    first_archive = next(index for index, image in enumerate(run.images) if _is_archived(image))
+    original = dict(enumerate(run.images[:first_archive]))
+    origin = _series_origin(original.values()) if any(_STAGED_PRODUCT in image.meta for image in images) else 0
+    typed_key = (mrd.ImageMetaValue.Int64, mrd.ImageMetaValue.String)
+    keyed_images = []
+    stage_keys = {stage: set() for stage in _STAGES}
+    references = {}
+    for image in images:
+        if _STAGED_PRODUCT in image.meta:
+            stage = _meta(image, _STAGE, mrd.ImageMetaValue.String)
+            key = _meta(image, _STAGED_PRODUCT, typed_key)
+            if stage not in _STAGE_LABELS or _PRODUCT in image.meta:
+                raise ValueError("Invalid stored SNRAware stage.")
+        else:
+            stage = None
+            key = _meta(image, _PRODUCT, typed_key)
+        kind = stage or "snraware"
+        if key in stage_keys[kind]:
+            raise ValueError("Duplicate SNRAware product key.")
+        stage_keys[kind].add(key)
+        if _RAW_RECORD in image.meta:
+            record = _meta(image, _RAW_RECORD, mrd.ImageMetaValue.Int64)
+            if stage not in ("q_corrected", "snraware") or type(key) is not int or key in references:
+                raise ValueError("Invalid native Raw image reference.")
+            references[key] = record
+        keyed_images.append((key, stage, kind, image))
+    if stage_keys["raw"].intersection(references):
+        raise ValueError("Duplicate SNRAware product key within a stage.")
+    stage_keys["raw"].update(references)
+    for keys in stage_keys.values():
+        layout.validate_keys(keys)
+
     provenance = set()
     result = {}
-    directions = layout.directions()
-    for key, image in zip(keys, images, strict=True):
-        volume = type(key) is int
-        digest = _meta(image, _SOURCE_SHA, mrd.ImageMetaValue.String)
-        name = _meta(image, _SOURCE_NAME, mrd.ImageMetaValue.String)
-        provenance.add((name, digest))
-        if (_meta(image, _SOURCE_ID, mrd.ImageMetaValue.String) != layout.measurement_id
-                or _meta(image, _AXES, mrd.ImageMetaValue.String) != layout.axes
-                or not re.fullmatch("[0-9a-f]{64}", digest) or not name):
-            raise ValueError("Invalid SNRAware source provenance.")
-        if (image.data.shape != (1, *layout.shape)
-                or image.data.dtype != np.dtype(np.complex64 if volume else np.float32)
-                or image.head.image_type != (mrd.ImageType.COMPLEX if volume else mrd.ImageType.REAL)
-                or image.head.set != (key if volume else None)
-                or image.head.image_series_index != (_VOLUME_SERIES if volume else _ADC_SERIES)
-                or _meta(image, _UNITS, mrd.ImageMetaValue.String) != (_VOLUME_UNITS if volume else _ADC_UNITS)
-                or not np.array_equal(image.head.field_of_view, layout.field_of_view_mm(key))
-                or not np.array_equal((image.head.col_dir, image.head.line_dir, image.head.slice_dir), directions)):
+    for key, stage, kind, image in keyed_images:
+        provenance.add(_provenance(layout, image))
+        units = _VOLUME_UNITS if type(key) is int else _ADC_UNITS
+        if (not _matches_geometry(layout, key, image)
+                or image.head.image_series_index != _series_index(origin, stage, key)
+                or _meta(image, _UNITS, mrd.ImageMetaValue.String) != units):
             raise ValueError(f"Invalid stored SNRAware image geometry or units for {key!r}.")
-        result[key] = image.data[0]
+        result.setdefault(key, {})[kind] = image.data[0]
     if len(provenance) != 1:
         raise ValueError("Stored SNRAware products identify different acquisitions.")
+    for key, record in references.items():
+        image = original.get(record)
+        if image is None or not _matches_geometry(layout, key, image, native=True):
+            raise ValueError("The native Raw image reference is missing or incompatible.")
+        result[key]["raw"] = image.data[0]
     return result
+
+
+def read_snraware_images(run: MrdRun) -> dict[int | str, NDArray]:
+    """Read denoised products from legacy and stage-aware archives."""
+    return {key: stages["snraware"] for key, stages in read_snraware_stages(run).items()
+            if "snraware" in stages}

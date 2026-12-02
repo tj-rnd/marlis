@@ -61,13 +61,18 @@ class ResultPlots:
         chart, item, _ = self._charts[0]
         _draw_image(chart, item, self._image_colorbar, image)
 
-    def _render_comparison(self, raw, denoised, qc):
-        levels = min(raw.levels[0], denoised.levels[0]), max(raw.levels[1], denoised.levels[1])
-        images = (replace(raw, title=f"Raw · {raw.title}", levels=levels),
-                  replace(denoised, title=f"SNRAware · {raw.title}", levels=levels))
+    def _render_comparison(self, raw, denoised, qc, *, q_corrected=None):
+        stages = [("Raw", raw)]
+        if q_corrected is not None:
+            stages.append(("Q-corrected", q_corrected))
+        stages.append(("SNRAware", denoised))
+        levels = (min(image.levels[0] for _, image in stages),
+                  max(image.levels[1] for _, image in stages))
+        images = tuple(replace(image, title=label, levels=levels) for label, image in stages)
         comparison = self._comparison
-        if comparison is None or any(not _matches_scale(bar, image)
-                                     for (_, _, bar), image in zip(comparison.panels, images, strict=True)):
+        if (comparison is None or len(comparison.panels) != len(images)
+                or any(not _matches_scale(bar, image)
+                       for (_, _, bar), image in zip(comparison.panels, images, strict=True))):
             self._reset_charts()
             comparison = self._comparison = _ImageComparison(images)
             self.plots.addWidget(comparison, 1)
@@ -253,14 +258,19 @@ class _ImageComparison(QWidget):
         self.qc_button.clicked.connect(self._open_qc)
         layout = QGridLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.qc_button, 0, 1, Qt.AlignmentFlag.AlignRight)
+        layout.addWidget(self.qc_button, 0, len(images) - 1, Qt.AlignmentFlag.AlignRight)
         layout.setRowStretch(1, 1)
-        for index, (chart, _, _) in enumerate(self.panels):
+        for index, (chart, _, bar) in enumerate(self.panels):
+            # Keep tick changes from resizing individual linked viewports.
+            chart.getAxis("left").setStyle(autoExpandTextSpace=False)
+            if bar is not None:
+                bar.axis.setStyle(autoExpandTextSpace=False)
             layout.addWidget(chart, 1, index)
             layout.setColumnStretch(index, 1)
-        raw, denoised = (panel[0] for panel in self.panels)
-        denoised.setXLink(raw)
-        denoised.setYLink(raw)
+        raw = self.panels[0][0]
+        for chart, _, _ in self.panels[1:]:
+            chart.setXLink(raw)
+            chart.setYLink(raw)
 
     def update_images(self, images, qc):
         raw = images[0]

@@ -30,7 +30,6 @@ def run_find_larmor_mrd(
     spectrum_to_rf_sign: Literal[-1, 1],
     n_acquisitions: int = 2,
     n_scans: int = 1,
-    experiment_name: str = "",
     on_window: WindowCallback | None = None,
     on_iteration: Callable[[int, Acquisition], None] | None = None,
     **sequence_parameters,
@@ -47,7 +46,7 @@ def run_find_larmor_mrd(
         raise ValueError("Find Larmor requires at least two acquisitions and one scan per acquisition.")
     header = mrd.Header(
         measurement_information=mrd.MeasurementInformationType(
-            measurement_id=str(uuid4()), sequence_name=sequence_name, series_description=experiment_name or None,
+            measurement_id=str(uuid4()), sequence_name=sequence_name,
         ),
         user_parameters=mrd.UserParametersType(
             user_parameter_long=[

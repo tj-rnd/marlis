@@ -1,35 +1,30 @@
-# SNRAware in QA
+# SNRAware with REDEEM CORE dev40
 
-The QA desktop uses this package for SNRAware post-processing of 3D
-RARE, DWI, ADC Map and RAPID. A checkout of the QA candidate can run this
-path with the desktop Python dependencies and a `tyger` CLI on PATH.
-Sign in to the configured Tyger TEP service with an account that can
-submit runs and access the configured inference resources.
+MaRLIS runs SNRAware after eligible 3D RARE, DWI, ADC Map and RAPID
+acquisitions. Its Windows and Ubuntu installers install REDEEM CORE
+0.1.0.dev40 into the MaRLIS Python environment. The
+[bundled wheel](vendor/README.md) is shipped with the MaRLIS checkout.
+For manual setup, run the usual `python -m pip install -r requirements-gui.txt`
+from the checkout root. Run the installer again to update an existing
+MaRLIS environment.
 
-The bundled [Tyger profile](tyger_329m.json) selects the QA deployment
-and identifies the checkpoint to verify remotely. An alternate profile
-can be supplied through `QA_SNRAWARE_CONFIG` with an absolute path or a
-path to a local JSON file relative to the repository root. If an earlier setup used
-`QA_SNRAWARE_REFERENCE_DIR` for a custom profile, point
-`QA_SNRAWARE_CONFIG` to that profile's JSON file. Authentication
-remains in the Tyger client. The model
-weights are served in the configured remote environment.
+Open **Compute resources…** after the output folder in the setup bar. Choose
+an enabled Tyger or SSH SNRAware tool from the same machine-local
+catalogue used by REDEEM Desktop. MaRLIS also offers **Default Tyger
+profile**, which uses the existing Tyger TEP deployment and current
+Tyger CLI sign-in. `QA_SNRAWARE_CONFIG` optionally points to an
+alternate Tyger JSON profile. Manage saved tools, users and access in
+REDEEM. MaRLIS reads the catalogue and uses the selected binding in its
+post-processing worker. Opening the selector makes no remote calls.
 
-`QA_SNRAWARE_STATE_DIR` optionally selects a local folder for Tyger
-inputs, outputs and resumable run state. Keep it on the same filesystem
-as the system temporary directory. On Windows it defaults to
-`%LOCALAPPDATA%/QA/snraware`. The desktop saves processed image series
-in the acquisition MRD and stores QC under `qc_snraware` in the
-acquisition folder.
+REDEEM CORE calculates the matched-noise normalization and QC. SNRAware
+receives a complex normalized volume in REDEEM's geometry. The returned
+array and the Q-corrected input are mapped to the native MaRLIS axes.
+The comparison and MRD include **Raw**, **Q-corrected**, and
+**SNRAware**. ADC comparisons fit and store a map for each stage.
+MaRLIS stores REDEEM QC separately under `qc_snraware`.
 
-## Source
-
-The runtime uses the REDEEM modules supplied with the QA TGN
-normalization and denoising example. The
-[source manifest](runtime/source_manifest.json) records the upstream
-paths and transferred hashes. The QA packaging retains the transfer's
-reconstruction initializer and PyTorch worker script for the remote
-image. The deployment profile includes service, container and
-checkpoint identifiers and uses the operator's Tyger session.
-External distribution of the transferred sources and deployment
-profile remains subject to the QA provenance review.
+The default local run cache is `%LOCALAPPDATA%/QA/snraware/redeem-dev40`
+on Windows. Set `QA_SNRAWARE_STATE_DIR` to use another user-local
+directory. Install, configure and authorize compute resources separately
+on each computer.

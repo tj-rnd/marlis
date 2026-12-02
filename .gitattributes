@@ -2,7 +2,7 @@
 /open-qa-gui.sh text eol=lf
 
 # Preserve byte-for-byte copies recorded in the source provenance.
-/src/snraware/runtime/** -text
+/src/snraware/vendor/*.whl binary
 /src/snraware/tyger_329m.json -text
 /src/control_system/marcos/receiver.py -text
 /src/control_system/marcos/LICENSE-MaRGE -text

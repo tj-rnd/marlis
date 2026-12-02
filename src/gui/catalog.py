@@ -22,6 +22,7 @@ from sequences.noise.noise_profile import build_noise_profile
 from sequences.rare.rare import build_rare
 from sequences.rare.rare_echo_train import build_rare_echo_train
 from sequences.spds.spds import build_spds
+from sequences.spds.spds_afi import build_spds_afi
 from sequences.spgr.spgr import build_spgr
 from sequences.spin_echo.shimming_se import build_shimming_se, run_shimming_se
 from sequences.spin_echo.spin_echo import build_spin_echo
@@ -39,6 +40,7 @@ from .external_workflows import external_scan_count, run_external_file
 from .mapping_preview import preview_spds, preview_spgr
 from .measurement_preview import preview_measurement
 from .rapid_workflow import run_rapid
+from .spds_afi_workflow import preview_spds_afi, run_spds_afi, spds_afi_duration
 from .spds_workflow import run_spds, spds_duration, spds_sampling
 from .spgr_workflow import run_spgr, spgr_duration
 from .measurement_workflows import gradient_trial_count, run_gradient_efficiency, run_projection, run_receiver_noise
@@ -55,6 +57,7 @@ _UNITS = {
     "te_1": ("TE1 (ms)", 1e-3),
     "te_2": ("TE2 (ms)", 1e-3),
     "tr_1": ("Short TR (ms)", 1e-3),
+    "tr_2": ("Long TR (ms)", 1e-3),
     "tr_2_factor": ("Long / short TR", 1),
     "prephasing_time": ("Prephasing time (ms)", 1e-3),
     "rewinding_time": ("Rewinding time (ms)", 1e-3),
@@ -66,6 +69,7 @@ _UNITS = {
     "dwell": ("Dwell (µs)", 1e-6),
     "delay_a_s": ("RF to sample A (µs)", 1e-6),
     "delay_b_s": ("RF to sample B (µs)", 1e-6),
+    "delay_s": ("RF to sample (µs)", 1e-6),
     "plateau_guard_s": ("Gradient settling time (µs)", 1e-6),
     "n_x": ("X points", 1),
     "n_y": ("Y points", 1),
@@ -153,9 +157,11 @@ _ECHO = _fields(build_spin_echo)
 _COUNT = Parameter("n_acquisitions", "Acquisitions", minimum=2, integer=True,
                    default=signature(run_find_larmor).parameters["n_acquisitions"].default)
 _SEARCH_NAMES = ("start_range_mt_per_m", "end_range_mt_per_m", "range_factor")
-_FID_SHIM = _fields(build_shimming) + _fields(run_shimming, include=(*_SEARCH_NAMES, "peak_width_hz"))
+_SHIM_START = (Parameter("start_from_zero", "Start shimming from zero", default=False, kind="bool"),)
+_FID_SHIM = _SHIM_START + _fields(build_shimming) + _fields(run_shimming, include=(*_SEARCH_NAMES, "peak_width_hz"))
 _ECHO_PHASES = ("tx_exc_phase_deg", "tx_ref_phase_deg")
-_ECHO_SHIM = _fields(build_spin_echo, build_shimming_se, omit=(*_ECHO_PHASES, "n_dummies")) + _fields(run_shimming_se, include=_SEARCH_NAMES)
+_ECHO_SHIM = (_SHIM_START + _fields(build_spin_echo, build_shimming_se, omit=(*_ECHO_PHASES, "n_dummies"))
+              + _fields(run_shimming_se, include=_SEARCH_NAMES))
 _RF_AMPLITUDES = (_field("start_percent", 4.0), _field("end_percent", 15.0), _field("n_amplitudes", 10))
 _FID_RF = _RF_AMPLITUDES + _fields(run_rabiflops_mrd, omit=("on_window",))
 _ECHO_RF = _RF_AMPLITUDES + _fields(build_spin_echo, omit=(*_ECHO_PHASES, "flip_exc_deg", "flip_ref_deg"),
@@ -323,6 +329,14 @@ WORKFLOWS = (
                  Parameter("threshold_fraction", "Magnitude threshold (%)", scale=.01, default=.10, minimum=0),
              ), spds_duration, run_spds, spds_sampling, requires_spectrum_sign=True,
              indexed_results=True, acquisition_count=lambda values: 2, preset_id="spds", preview=preview_spds),
+    Workflow("SPDS B₁ map", "Maps",
+             tuple(replace(field, label="FOV X, Y, Z (cm)") if field.key == "fov_m"
+                   else replace(field, label="Dummy pairs") if field.key == "n_dummies"
+                   else field for field in _fields(build_spds_afi)) + (
+                 Parameter("threshold_fraction", "Magnitude threshold (%)", scale=.01, default=.10, minimum=0),
+             ), spds_afi_duration, run_spds_afi, spds_sampling, requires_spectrum_sign=True,
+             indexed_results=True, acquisition_count=lambda values: 1, preset_id="spds_afi",
+             preview=preview_spds_afi),
     Workflow("spgr", "Fast calibration",
              _fields(build_spgr, omit=("projection_axes",)) + (
                  Parameter("discard_repetitions", "Discard initial repetitions", minimum=0, integer=True, default=8),

@@ -1,4 +1,4 @@
-"""Data for comparing an acquisition with its SNRAware result."""
+"""Aligned image stages for a single SNRAware comparison."""
 
 from dataclasses import dataclass
 
@@ -11,3 +11,5 @@ from .processing import SnrawareQC
 class SnrawareComparison:
     image: NDArray
     qc: tuple[tuple[str, SnrawareQC], ...]
+    raw: NDArray | None = None
+    q_corrected: NDArray | None = None

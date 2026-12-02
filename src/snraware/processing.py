@@ -1,10 +1,9 @@
-"""Bridge QA Cartesian reconstruction to the SNRAware reference convention."""
+"""Adapt MaRLIS Cartesian MRD volumes and QC to standalone REDEEM-CORE."""
 
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from hashlib import sha256
-from importlib.resources import files
 import json
 import os
 from pathlib import Path
@@ -15,15 +14,9 @@ import numpy as np
 from numpy.typing import NDArray
 
 from mrd_io import MrdRun, effective_dwell_s, read_mrd
-from run_settings import resolve_repository_path
 from sequences.rare.rare import RareReconstruction
 
-from .runtime.analysis.residual import residual_qc
-from .runtime.contracts import CartesianKSpace, NoiseMeasurements
-from .runtime.denoising.snraware import denoise_snraware, load_snraware_result
-from .runtime.execution.control import check_cancel
-from .runtime.execution.tyger import TygerRuntime
-from .runtime.normalization.core import calibrate_noise, reconstruct_snr_fft
+from .resources import SnrawareResource, require_redeem, resolve_resource
 
 
 MIN_READOUT_SAMPLES = 16
@@ -44,6 +37,7 @@ class NormalizationQC:
     noise_count: int
     fit_at_bound: bool
     warnings: tuple[str, ...]
+    redeem_background: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -57,6 +51,7 @@ class DenoisingQC:
     warnings: tuple[str, ...]
     run_id: str | None
     inference_seconds: float | None
+    redeem_measures: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -67,10 +62,11 @@ class SnrawareQC:
 
 @dataclass(frozen=True)
 class SnrawareResult:
-    """QA-aligned complex image in the original amplitude units, and model-space QC."""
+    """Denoised image and q-corrected model input in QA coordinates and acquisition units."""
 
     image: NDArray
     qc: SnrawareQC
+    q_corrected: NDArray | None = None
 
 
 def _volume_source(run, weighting, shape, *, allow_completed_weighting=False):
@@ -87,9 +83,9 @@ def _volume_source(run, weighting, shape, *, allow_completed_weighting=False):
     encoding, = run.header.encoding
     size = encoding.encoded_space.matrix_size
     fov_mm = encoding.encoded_space.field_of_view_mm
-    fov = np.asarray((fov_mm.x, fov_mm.y, fov_mm.z)) / 1000
+    fov_xyz_mm = np.asarray((fov_mm.x, fov_mm.y, fov_mm.z), dtype=float)
     if (encoding.trajectory != mrd.Trajectory.CARTESIAN or size != encoding.recon_space.matrix_size
-            or shape != (size.z, size.y, size.x) or not np.all(np.isfinite(fov) & (fov > 0))):
+            or shape != (size.z, size.y, size.x) or not np.all(np.isfinite(fov_xyz_mm) & (fov_xyz_mm > 0))):
         raise ValueError("The QA MRD does not match the reconstructed Cartesian geometry.")
 
     records = {item.name: item.value for item in params.user_parameter_string}
@@ -128,19 +124,23 @@ def _volume_source(run, weighting, shape, *, allow_completed_weighting=False):
     if (type(averages) is not int or averages < 1 or mask.shape != shape[:2]
             or mask.dtype != np.bool_ or not mask.any() or averages * mask.sum() > len(windows)):
         raise ValueError("The QA MRD has invalid Cartesian sampling or average counts.")
-    return info.measurement_id, windows, fov, averages, mask
+    return info.measurement_id, windows, fov_xyz_mm, averages, mask
 
 
-def _matching_noise_and_offset(windows, fov, averages, mask, reconstruction):
-    z_count, y_count, x_count = reconstruction.kspace.shape
-    nominal_x = (np.arange(x_count) - x_count // 2) / fov[0]
+def _matching_noise_and_lattice(windows, fov_xyz_mm, averages, mask, reconstruction):
+    shape = np.array(reconstruction.kspace.shape)
+    z_count, y_count, x_count = shape
+    spacing = 1000 / fov_xyz_mm[::-1]
+    steps = spacing.copy()
+    phase_sign_known = np.zeros(2, dtype=bool)
+    readout_bins = np.arange(x_count) - x_count // 2
     flags = mrd.AcquisitionFlags
     counts = np.zeros(mask.shape, dtype=int)
     seen = set()
     summed = np.zeros(reconstruction.kspace.shape, dtype=np.complex128)
     noise = []
     dwell = None
-    offset = None
+    anchor = None
     for window in windows:
         head = window.head
         if head.flags == flags.IS_DUMMYSCAN_DATA:
@@ -171,16 +171,23 @@ def _matching_noise_and_offset(windows, fov, averages, mask, reconstruction):
         trajectory = window.trajectory
         if not mask[z, y] or trajectory.shape != (3, x_count) or not np.isfinite(trajectory).all():
             raise ValueError("SNRAware requires sampled lines with a finite Cartesian trajectory.")
-        deviation = trajectory.astype(float)
-        deviation[0] -= nominal_x
-        deviation[1] -= (y - y_count // 2) / fov[1]
-        deviation[2] -= (z - z_count // 2) / fov[2]
-        if offset is None:
-            offset = np.median(deviation, axis=1)
-        # QA persists nominal trajectories in float32, including large wavevectors.
-        tolerance = max(1e-3, float(np.max(np.abs(trajectory))) * 4 * np.finfo(np.float32).eps)
-        if np.max(np.abs(deviation - offset[:, None])) > tolerance:
-            raise ValueError("SNRAware requires a Cartesian grid with a constant nominal offset.")
+        modes = trajectory[::-1].astype(float)
+        indices = np.array([z, y])
+        coordinates = modes[:2, 0]
+        if anchor is None:
+            anchor = (indices, coordinates, modes[2, x_count // 2])
+            steps[2] *= np.sign(modes[2, -1] - modes[2, 0])
+        base_indices, base_coordinates, center_x = anchor
+        delta = indices - base_indices
+        discovered = np.flatnonzero((delta != 0) & ~phase_sign_known)
+        steps[discovered] *= np.sign((coordinates - base_coordinates)[discovered] / delta[discovered])
+        phase_sign_known[discovered] = True
+        expected = np.empty_like(modes)
+        expected[:2] = (base_coordinates + steps[:2] * delta)[:, None]
+        expected[2] = center_x + steps[2] * readout_bins
+        # The FOV fixes the bin spacing. Tolerate float32 serialization of the trajectory.
+        if (steps == 0).any() or not (np.abs(modes - expected) <= spacing[:, None] * 1e-4).all():
+            raise ValueError("SNRAware requires a fixed signed Cartesian lattice on the native FOV.")
         seen.add(row)
         counts[z, y] += 1
         summed[z, y] += window.data[0]
@@ -191,14 +198,13 @@ def _matching_noise_and_offset(windows, fov, averages, mask, reconstruction):
             or not np.allclose(summed / np.maximum(counts, 1)[..., None], reconstruction.kspace,
                                rtol=1e-12, atol=1e-12)):
         raise ValueError("The reconstruction does not match the QA MRD sampling and averaged readouts.")
-    return np.stack(noise).astype(np.complex128), offset
-
-
-def _phase_ramp(shape, fov, offset):
-    coordinates = np.ogrid[tuple(slice(n) for n in shape)]
-    cycles = sum((coord - n // 2) * (extent / n) * dk
-                 for coord, n, extent, dk in zip(coordinates, shape, fov[::-1], offset[::-1], strict=True))
-    return np.exp(2j * np.pi * cycles)
+    base_indices, base_coordinates, center_x = anchor
+    phase_centers = base_coordinates - steps[:2] * (base_indices - shape[:2] // 2)
+    lattice = {
+        "step_cycles_per_m_zyx": tuple(steps.tolist()),
+        "center_cycles_per_m_zyx": (*phase_centers.tolist(), float(center_x)),
+    }
+    return np.stack(noise), lattice
 
 
 def centered_fft_reflection_indices(length: int) -> NDArray:
@@ -206,42 +212,49 @@ def centered_fft_reflection_indices(length: int) -> NDArray:
     return (2 * (length // 2) - np.arange(length)) % length
 
 
-def _qa_orientation(volume):
-    indices = [centered_fft_reflection_indices(length) for length in volume.shape]
-    return volume[np.ix_(*indices)]
+def _map_prediction_to_qa(model_output, sigma, lattice):
+    steps = lattice["step_cycles_per_m_zyx"]
+    centers = lattice["center_cycles_per_m_zyx"]
+    # Restore the global acquisition scale while retaining the readout q correction.
+    restored = model_output.astype(np.complex128) * sigma
+    axes = []
+    for axis, (length, step, center) in enumerate(zip(restored.shape, steps, centers, strict=True)):
+        if center:
+            position_m = (np.arange(length) - length // 2) / length / abs(step)
+            phase = np.exp(-2j * np.pi * (center * position_m))
+            broadcast_shape = [1] * restored.ndim
+            broadcast_shape[axis] = length
+            restored *= phase.reshape(broadcast_shape)
+        # MaRLIS displays the centered forward FFT on all three array axes.
+        axes.append(centered_fft_reflection_indices(length) if step > 0 else np.arange(length))
+    return restored[np.ix_(*axes)]
 
 
-def _normalization_qc(noise, fit, calibrate, sigma_image, measured_fraction):
+def _normalization_qc(redeem, noise, fit, sigma_image, measured_fraction, raw, submitted):
     warnings = [noise.metadata["warning"]]
-    profile = before = after = normalized = None
-    if len(noise.readouts) >= 4:
-        try:
-            training = calibrate(replace(noise, readouts=noise.readouts[::2]))
-        except ValueError:
-            warnings.append("The held-out normalization fit could not be estimated from the training windows.")
-        else:
-            held = fit.readout_images[1::2] / training.sigma
-            normalized = held / training.relative_profile
-            profile = training.relative_profile
-            before = np.sqrt(np.mean(abs(held)**2, axis=0) / 2)
-            after = np.sqrt(np.mean(abs(normalized)**2, axis=0) / 2)
-    else:
-        warnings.append("Fewer than four noise windows. Normalization uses an exploratory profile without a held-out check.")
     if measured_fraction < 1:
         warnings.append("Unmeasured phase lines are zero-filled. The model's noise scaling is exploratory for this sampling mask.")
+    histogram = None
+    depth, height, width = raw.data.shape
+    if min(height, width) >= 16:
+        roi = redeem.select_background_roi(raw, depth // 2)
+        measured = redeem.background_histograms(submitted, roi, pool_volume=True)
+        if measured.status == "available":
+            histogram = dict(measured.values)
     return NormalizationQC(
         abs(fit.readout_images), fit.mean_magnitude, np.asarray(fit.fit["expected_mean_magnitude"]),
-        fit.relative_profile, profile, before, after, normalized, sigma_image, measured_fraction,
-        len(noise.readouts), fit.fit["parameter_at_search_bound"], tuple(warnings),
+        fit.relative_profile, None, None, None, None, sigma_image, measured_fraction,
+        len(noise.readouts), fit.fit["parameter_at_search_bound"], tuple(warnings), histogram,
     )
 
 
-def _denoising_qc(result, residual_qc):
+def _denoising_qc(redeem, result):
     pair = result.denoising_pair
     original = pair.input_image.data.astype(np.complex128)
     residual = original - pair.output_image.data
     middle = residual.shape[0] // 2
-    metrics = residual_qc(pair).values["full"]
+    measures = dict(redeem.residual_qc(pair).values)
+    metrics = measures["full"]
     size = np.linalg.norm(original)
     details = result.provenance["denoising"]
     warnings = (("The model assumes unit component noise. This acquisition uses exploratory SNR calibration.",)
@@ -250,7 +263,7 @@ def _denoising_qc(result, residual_qc):
         residual[middle].copy(), middle, tuple(metrics["correlation"]["per_slice"]),
         tuple(metrics["moran_i"]["per_slice"]), np.sqrt(np.mean(abs(residual)**2, axis=(1, 2))),
         float(np.linalg.norm(residual) / size) if size else None, warnings,
-        details["execution"].get("run_id"), details["worker"].get("seconds"),
+        details["execution"].get("run_id"), details["worker"].get("seconds"), measures,
     )
 
 
@@ -258,7 +271,7 @@ def _state_directory(measurement_id, weighting):
     user_data = Path(os.getenv("LOCALAPPDATA") or Path.home() / ".local" / "share")
     state_root = Path(os.getenv("QA_SNRAWARE_STATE_DIR") or user_data / "QA" / "snraware")
     key = sha256(measurement_id.encode()).hexdigest()
-    return state_root / key / ("volume" if weighting is None else f"weighting-{weighting:03d}")
+    return state_root / "redeem-dev40" / key / ("volume" if weighting is None else f"weighting-{weighting:03d}")
 
 
 @contextmanager
@@ -280,23 +293,23 @@ def _exclusive_run(directory):
         yield
 
 
-def _tyger_runtime():
-    configured = os.getenv("QA_SNRAWARE_CONFIG")
-    try:
-        path = resolve_repository_path(configured) if configured else files("snraware").joinpath("tyger_329m.json")
-        return TygerRuntime(**json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, RuntimeError, TypeError, ValueError) as error:
-        raise RuntimeError("The supplied Tyger TEP runtime configuration is unavailable or invalid.") from error
-
-
-def _run_snraware(image, directory, cancel, progress):
-    runtime = _tyger_runtime()
+def _run_snraware(image, directory, cancel, progress, resource):
+    redeem = require_redeem()
+    method, runtime = resource.build_runtime()
+    key = sha256(resource.cache_key.encode()).hexdigest()[:24]
+    directory = directory / key
     with _exclusive_run(directory):
+        if method == "snraware_ssh":
+            return redeem.denoise_snraware_ssh(
+                image, runtime=runtime, allow_unverified_input=True, cancel=cancel, progress=progress,
+            )
+        if method != "snraware":
+            raise ValueError("The selected resource does not support SNRAware.")
         if (directory / "validation.json").is_file():
-            return load_snraware_result(
+            return redeem.load_snraware_result(
                 image, runtime=runtime, run_directory=directory, allow_unverified_input=True,
             )
-        return denoise_snraware(
+        return redeem.denoise_snraware(
             image, runtime=runtime, run_directory=directory, allow_unverified_input=True,
             cancel=cancel, progress=progress,
         )
@@ -310,6 +323,7 @@ def process_volume(
     allow_completed_weighting: bool = False,
     cancel: Event | None = None,
     progress: Callable[[str], None] | None = None,
+    resource: SnrawareResource | None = None,
 ) -> SnrawareResult:
     """Prepare and process one complete 3D Cartesian volume with matching stored noise.
 
@@ -318,20 +332,25 @@ def process_volume(
     During ADC Map acquisition, allow_completed_weighting permits a complete
     weighting from a partial MRD snapshot. The selected windows must include
     the full planned weighting with its matching noise and Cartesian data.
-    Only the normalized complex64 image is sent to Tyger. The local run state
-    can resume or revalidate the same payload. Raw MRD bytes are read-only.
+    REDEEM-CORE prepares the model input and QC. The selected resource receives
+    the normalized complex64 image. Tyger state can resume or revalidate its
+    matching payload. Both returned images retain the q correction on the
+    QA grid and acquisition amplitude scale. Raw MRD bytes are read-only.
     """
     shape = reconstruction.kspace.shape
     if len(shape) != 3 or min(shape[:2]) < 2 or shape[2] < MIN_READOUT_SAMPLES:
         raise ValueError(f"SNRAware requires a 3D volume with at least {MIN_READOUT_SAMPLES} readout samples.")
+    redeem = require_redeem()
+    from redeem.execution.control import check_cancel
+
     check_cancel(cancel)
     if not isinstance(run, MrdRun):
         run = read_mrd(run)
-    measurement_id, windows, fov, averages, mask = _volume_source(
+    measurement_id, windows, fov_xyz_mm, averages, mask = _volume_source(
         run, weighting, shape, allow_completed_weighting=allow_completed_weighting,
     )
-    noise_readouts, offset = _matching_noise_and_offset(windows, fov, averages, mask, reconstruction)
-    noise = NoiseMeasurements(
+    noise_readouts, lattice = _matching_noise_and_lattice(windows, fov_xyz_mm, averages, mask, reconstruction)
+    noise = redeem.NoiseMeasurements(
         readouts=noise_readouts, source_id=measurement_id,
         metadata={
             "origin": "supplied_exploratory", "compatibility_checked": True,
@@ -341,23 +360,30 @@ def process_volume(
     )
     if progress is not None:
         progress("SNRAware · fitting the acquisition noise profile")
-    fit = calibrate_noise(noise)
-    kspace = CartesianKSpace(data=reconstruction.kspace, measured_mask=mask)
-    normalized = reconstruct_snr_fft(kspace, fit).non_denoised
-    ramp = _phase_ramp(shape, fov, offset)
+    fit = redeem.calibrate_noise(noise, include_edge_rolloff=False)
+    # A single average follows the exact complex64 MRD2 reader path in REDEEM.
+    # Multiple averages retain the higher-precision MaRLIS grid.
+    data = reconstruction.kspace.astype(np.complex64) if averages == 1 else reconstruction.kspace
+    kspace = redeem.CartesianKSpace(data=data, measured_mask=mask, metadata={"mrd2_cartesian_lattice": lattice})
+    fft = redeem.reconstruct_fft(kspace)
+    normalized = redeem.normalize_fft_image(kspace, fft, fit)
     average_gain = np.sqrt(averages)
-    data = normalized.data * ramp * average_gain
     fraction = float(mask.mean())
-    sigma = fit.sigma * np.sqrt(fraction) / average_gain
+    sigma = normalized.metadata["normalization"]["sigma_image"] / average_gain
     normalization = {**normalized.metadata["normalization"], "sigma_image": sigma, "averages": averages}
-    image = replace(normalized, data=data, metadata={**normalized.metadata, "normalization": normalization})
-    normalization_qc = _normalization_qc(noise, fit, calibrate_noise, sigma, fraction)
+    image = replace(normalized, data=normalized.data * average_gain,
+                    metadata={**normalized.metadata, "normalization": normalization})
     check_cancel(cancel)
+    if resource is None:
+        resource = resolve_resource()
     try:
-        result = _run_snraware(image, _state_directory(measurement_id, weighting), cancel, progress)
+        result = _run_snraware(image, _state_directory(measurement_id, weighting), cancel, progress, resource)
     except OSError as error:
         raise RuntimeError("SNRAware could not access its local run files.") from error
     check_cancel(cancel)
-    model_output = result.denoising_pair.output_image.data
-    restored = _qa_orientation(model_output * ramp.conj() * fit.relative_profile * sigma)
-    return SnrawareResult(restored, SnrawareQC(normalization_qc, _denoising_qc(result, residual_qc)))
+    pair = result.denoising_pair
+    restored = _map_prediction_to_qa(pair.output_image.data, sigma, lattice)
+    q_corrected = _map_prediction_to_qa(pair.input_image.data, sigma, lattice)
+    normalization_qc = _normalization_qc(redeem, noise, fit, sigma, fraction, fft.non_denoised, pair.input_image)
+    return SnrawareResult(restored, SnrawareQC(normalization_qc, _denoising_qc(redeem, result)),
+                          q_corrected=q_corrected)
