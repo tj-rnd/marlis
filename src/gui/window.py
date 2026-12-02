@@ -542,7 +542,8 @@ class MainWindow(QMainWindow, ResultPlots):
 
     def _custom_parameter_text(self):
         parameters = {key: _form_field_text(field) for key, field in self._fields.items()}
-        if "inversion_spoiler_flattop" in parameters and not parameters["inversion_time"].strip():
+        if ("inversion_spoiler_flattop" in parameters and "inversion_time" in parameters
+                and not parameters["inversion_time"].strip()):
             spoiler = next(field for field in self.workflow.parameters
                            if field.key == "inversion_spoiler_flattop")
             parameters[spoiler.key] = spoiler.initial_text()
@@ -908,8 +909,10 @@ class MainWindow(QMainWindow, ResultPlots):
 
     def _refresh_inputs(self):
         spoiler_key = "inversion_spoiler_flattop"
-        if (spoiler := self._fields.get(spoiler_key)) is not None:
-            inversion_enabled = bool(self._fields["inversion_time"].text().strip())
+        spoiler = self._fields.get(spoiler_key)
+        if spoiler is not None:
+            inversion_time = self._fields.get("inversion_time")
+            inversion_enabled = inversion_time is None or bool(inversion_time.text().strip())
             self.form.setRowVisible(spoiler, inversion_enabled)
             if not inversion_enabled and spoiler_key in self._import_pending:
                 parameter = next(field for field in self.workflow.parameters if field.key == spoiler_key)

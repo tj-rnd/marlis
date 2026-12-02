@@ -9,14 +9,14 @@ from time import monotonic
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Slot
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
-    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QComboBox, QDialog, QDoubleSpinBox, QHBoxLayout, QHeaderView, QLabel,
+    QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from mrd_io import inspect_mrd
 from scanner.system_settings import ScannerSettings, load_scanner_settings
 
-from .history_replay import load_history
+from .history_replay import load_history, save_history_map
 from .profile_view import format_calibration_review, show_scanner_parameters
 from .profile_writeback import save_calibration
 from .result_navigation import ResultNavigation
@@ -273,6 +273,11 @@ class _HistoryViewer(QDialog, ResultPlots):
         self._read_future = None
         self._refresh_pending = False
         self._result = None
+        self._threshold_original = None
+        self._threshold_future = None
+        self._threshold_preview = None
+        self._map_save = None
+        self._map_saved_notice = None
         self._snapshot = None
         self._changes = {}
         self._snraware_comparisons = {}
@@ -286,7 +291,8 @@ class _HistoryViewer(QDialog, ResultPlots):
         self.snraware_status.hide()
         self.detail = QLabel()
         self.review = QLabel()
-        for label in (self.status, self.detail, self.review, self.snraware_status):
+        self.threshold_status = QLabel()
+        for label in (self.status, self.detail, self.review, self.snraware_status, self.threshold_status):
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True)
         self.calibration = QComboBox()
@@ -294,12 +300,51 @@ class _HistoryViewer(QDialog, ResultPlots):
         self.calibration.currentIndexChanged.connect(self._review)
         self.reload_button = QPushButton("Refresh")
         self.reload_button.clicked.connect(self.refresh)
+        self.threshold_input = QDoubleSpinBox()
+        self.threshold_input.setDecimals(2)
+        self.threshold_input.setSingleStep(.5)
+        self.threshold_input.setMinimumWidth(84)
+        self.threshold_input.valueChanged.connect(self._update_threshold_controls)
+        self.threshold_label = QLabel()
+        self.threshold_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.threshold_label.setBuddy(self.threshold_input)
+        self.recalculate_button = QPushButton("Recalculate map")
+        self.recalculate_button.clicked.connect(self._recalculate_map)
+        self.reset_threshold_button = QPushButton("Reset")
+        self.reset_threshold_button.setAccessibleName("Reset map threshold")
+        self.reset_threshold_button.clicked.connect(self._reset_threshold)
+        self.threshold_controls = QWidget()
+        threshold_row = QHBoxLayout(self.threshold_controls)
+        threshold_row.setContentsMargins(0, 0, 0, 0)
+        threshold_row.addWidget(self.threshold_label)
+        threshold_row.addWidget(self.threshold_input)
+        threshold_row.addWidget(self.recalculate_button)
+        threshold_row.addWidget(self.reset_threshold_button)
+        self.save_map_button = QPushButton("Save map version")
+        self.save_map_button.setToolTip("Add this map to the MRD and retain all previous versions.")
+        self.save_map_button.clicked.connect(self._save_map_version)
+        threshold_row.addWidget(self.save_map_button)
+        threshold_row.addWidget(self.threshold_status, 1)
+        self.threshold_controls.hide()
+        self.version_picker = QComboBox()
+        self.version_picker.setAccessibleName("Map version")
+        self.version_picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.version_picker.currentIndexChanged.connect(self._select_map_version)
+        self.version_controls = QWidget()
+        version_row = QHBoxLayout(self.version_controls)
+        version_row.setContentsMargins(0, 0, 0, 0)
+        version_label = QLabel("Map version")
+        version_label.setBuddy(self.version_picker)
+        version_row.addWidget(version_label)
+        version_row.addWidget(self.version_picker)
+        self.version_controls.hide()
         self.baseline_button = QPushButton("Acquisition calibration")
         self.baseline_button.clicked.connect(self._show_baseline)
         self.save_button = QPushButton("Save to scanner profile")
         self.save_button.clicked.connect(self._save)
         toolbar = QHBoxLayout()
         toolbar.addWidget(self.status, 1)
+        toolbar.addWidget(self.version_controls)
         toolbar.addWidget(self.baseline_button)
         toolbar.addWidget(self.reload_button)
         actions = QHBoxLayout()
@@ -308,6 +353,7 @@ class _HistoryViewer(QDialog, ResultPlots):
         actions.addWidget(self.save_button)
         layout = QVBoxLayout(self)
         layout.addLayout(toolbar)
+        layout.addWidget(self.threshold_controls)
         layout.addWidget(self.navigation)
         layout.addLayout(self.plots, 1)
         layout.addWidget(self.detail)
@@ -318,11 +364,13 @@ class _HistoryViewer(QDialog, ResultPlots):
         self._timer.setInterval(120)
         self._timer.timeout.connect(self._check_read)
         self.finished.connect(self._release)
+        self._forget_threshold()
         self._reset_result()
 
     def set_running(self, path):
         self._running = path
         self._show_status()
+        self._update_threshold_controls()
 
     def set_snraware_status(self, message):
         self.snraware_status.setText(message)
@@ -334,28 +382,44 @@ class _HistoryViewer(QDialog, ResultPlots):
 
     def _show_snraware(self):
         if self._result is not None:
-            self.navigation.show_snraware(self._result.snraware | self._snraware_comparisons)
+            comparisons = self._snraware_comparisons
+            if self._threshold_preview is not None or self._result.map_version:
+                comparisons = {key: value for key, value in comparisons.items() if isinstance(key, int)}
+            self.navigation.show_snraware(self._result.snraware | comparisons)
 
     def open_path(self, path):
         if self.path != path:
             self.path = path
             self.setWindowTitle(path.name)
+            self._forget_threshold()
             self._reset_result()
         self.refresh()
 
     @Slot()
     def refresh(self):
+        self._load_map()
+
+    @Slot(int)
+    def _select_map_version(self, index):
+        if index >= 0 and self.version_picker.isEnabled():
+            self._load_map(index)
+
+    def _load_map(self, version=None):
         if self.path is None:
             return
-        if self._loading is not None:
+        if self._loading is not None or (self._map_save is not None and self._map_save[0] == self.path):
             self._refresh_pending = True
             return
         path = self.path
+        self._cancel_threshold_task()
+        self.threshold_status.clear()
         self._loading = path
         self.reload_button.setEnabled(False)
+        self._update_threshold_controls()
         self.status.setText("Reading MRD…")
         self.update_save()
-        self._read_future = _FILE_THREADS.submit(load_history, path)
+        options = {} if version is None else {"map_version": version}
+        self._read_future = _FILE_THREADS.submit(load_history, path, **options)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -370,6 +434,12 @@ class _HistoryViewer(QDialog, ResultPlots):
         if self._read_future is not None and self._read_future.done():
             task, self._read_future = self._read_future, None
             self._finish_load(*_file_result(task))
+        if self._threshold_future is not None and self._threshold_future[0].done():
+            (task, value), self._threshold_future = self._threshold_future, None
+            self._finish_recalculation(value, *_file_result(task))
+        if self._map_save is not None and self._map_save[1].done():
+            (path, task), self._map_save = self._map_save, None
+            self._finish_map_save(path, _file_result(task)[1])
 
     def _finish_load(self, result, error):
         loaded, self._loading = self._loading, None
@@ -377,18 +447,132 @@ class _HistoryViewer(QDialog, ResultPlots):
         if loaded == self.path:
             if error:
                 self.status.setText(f"Could not read MRD: {error}")
-                self._result = None
-                self._snapshot = None
-                self._changes = {}
-                self.calibration.hide()
-                self.baseline_button.hide()
-                self.save_button.hide()
+                if self._threshold_original is not None:
+                    with QSignalBlocker(self.version_picker):
+                        self.version_picker.setCurrentIndex(self._threshold_original.map_version)
+                self._update_threshold_controls()
                 self.update_save()
             else:
+                self._forget_threshold()
                 self._display(result)
+                self._set_original_threshold(result)
+                if self._map_saved_notice == loaded:
+                    self.threshold_status.setText("Map version saved.")
+            if self._map_saved_notice == loaded:
+                self._map_saved_notice = None
         if self.path is not None and self._refresh_pending:
             self._refresh_pending = False
             self.refresh()
+
+    def _set_original_threshold(self, result):
+        spec = result.map_threshold
+        versions = result.map_versions or (("Original",) if spec is not None else ())
+        with QSignalBlocker(self.version_picker):
+            self.version_picker.clear()
+            self.version_picker.addItems(versions)
+            self.version_picker.setCurrentIndex(result.map_version)
+        self.version_controls.setVisible(bool(versions))
+        if spec is not None:
+            self._threshold_original = result
+            self.threshold_label.setText(spec.label)
+            self.threshold_input.setAccessibleName(spec.label)
+            with QSignalBlocker(self.threshold_input):
+                self.threshold_input.setRange(0, max(spec.maximum, spec.original))
+                self.threshold_input.setValue(spec.original)
+            self.threshold_controls.show()
+        self._update_threshold_controls()
+
+    def _cancel_threshold_task(self):
+        if self._threshold_future is not None:
+            task, _ = self._threshold_future
+            task.cancel()
+            self._threshold_future = None
+
+    def _forget_threshold(self):
+        self._cancel_threshold_task()
+        self._threshold_original = None
+        self._threshold_preview = None
+        self.threshold_status.clear()
+        self.threshold_controls.hide()
+        self.version_controls.hide()
+        self._update_threshold_controls()
+
+    def _update_threshold_controls(self):
+        original = self._threshold_original
+        available = self._loading is None and self._threshold_future is None and self._map_save is None
+        enabled = original is not None and available
+        self.version_picker.setEnabled(available and self.version_picker.count() > 1)
+        self.save_map_button.setEnabled(
+            enabled and self.path is not None and self.path != self._running and self._result is not None
+            and self._result.status == "completed" and self._result.measurement_id is not None
+            and self._threshold_preview is not None and self.threshold_input.value() == self._threshold_preview
+        )
+        self.threshold_input.setEnabled(enabled)
+        self.recalculate_button.setEnabled(enabled)
+        can_reset = False
+        if enabled:
+            initial = round(original.map_threshold.original, self.threshold_input.decimals())
+            can_reset = self._threshold_preview is not None or self.threshold_input.value() != initial
+        self.reset_threshold_button.setEnabled(can_reset)
+
+    @Slot()
+    def _recalculate_map(self):
+        if not self.recalculate_button.isEnabled():
+            return
+        spec = self._threshold_original.map_threshold
+        value = self.threshold_input.value()
+        if value == round(spec.original, self.threshold_input.decimals()):
+            self._restore_original_threshold()
+            return
+        self._threshold_future = (_FILE_THREADS.submit(spec.recalculate, value), value)
+        self.threshold_status.setText("Recalculating map…")
+        self._update_threshold_controls()
+
+    def _finish_recalculation(self, value, result, error):
+        if error:
+            self.threshold_status.setText(f"Could not recalculate map: {error}")
+        else:
+            self._threshold_preview = value
+            self._display(result)
+            self.threshold_status.setText(f"Temporary preview · {value:g}")
+        self._update_threshold_controls()
+
+    @Slot()
+    def _save_map_version(self):
+        if not self.save_map_button.isEnabled():
+            return
+        path = self.path
+        task = _FILE_THREADS.submit(save_history_map, path, self._result, self._threshold_preview)
+        self._map_save = path, task
+        self.reload_button.setEnabled(False)
+        self.threshold_status.setText("Saving map version…")
+        self._update_threshold_controls()
+
+    def _finish_map_save(self, path, error):
+        self.reload_button.setEnabled(self._loading is None)
+        if path == self.path:
+            if error:
+                self.threshold_status.setText(f"Could not save map version: {error}")
+            else:
+                self._map_saved_notice = path
+                self._refresh_pending = False
+                self.refresh()
+        self._update_threshold_controls()
+
+    @Slot()
+    def _reset_threshold(self):
+        if self.reset_threshold_button.isEnabled():
+            self._restore_original_threshold()
+
+    def _restore_original_threshold(self):
+        original = self._threshold_original
+        had_preview = self._threshold_preview is not None
+        self._threshold_preview = None
+        self.threshold_status.clear()
+        self.threshold_input.setValue(original.map_threshold.original)
+        if had_preview:
+            self._display(original)
+        self._update_threshold_controls()
 
     def _reset_result(self):
         self._result = None
@@ -406,8 +590,10 @@ class _HistoryViewer(QDialog, ResultPlots):
     @Slot()
     def _release(self):
         self.path = None
+        self._map_saved_notice = None
         self._refresh_pending = False
         self._snraware_comparisons = {}
+        self._forget_threshold()
         self.set_snraware_status("")
         self._reset_result()
 
@@ -424,6 +610,7 @@ class _HistoryViewer(QDialog, ResultPlots):
         plane = self.navigation.plane.currentText()
         legend = self.navigation.legend.isChecked()
         slice_index = self.navigation.index.value()
+        interpolation_factor = self.navigation.interpolation_factor.value()
         self._reset_result()
         self._result = result
         self._show_status()
@@ -451,6 +638,7 @@ class _HistoryViewer(QDialog, ResultPlots):
                 self.navigation.component.setCurrentText(component)
                 self.navigation.plane.setCurrentText(plane)
                 self.navigation.legend.setChecked(legend)
+                self.navigation.interpolation_factor.setValue(interpolation_factor)
                 self.navigation.index.setValue(slice_index)
             self._show_snraware()
         self.navigation.show_selected()

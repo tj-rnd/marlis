@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 from acquisition_run import run_acquisition
 from control_system.interface import AdcWindow, Controller
 from mrd_io import MrdRun, MrdWriter, effective_dwell_s, read_mrd
+from mrd_io.map_revisions import is_map_revision
 from sequences.spds.reconstruction import reconstruct_spds_image
 from sequences.spds.spds_afi import SpdsAfiPlan, analyze_spds_afi
 
@@ -191,17 +192,18 @@ def read_spds_afi_mrd(path: str | Path | MrdRun) -> SpdsAfiResult:
         matrix_xyz = tuple(meta["matrix_xyz"])
     except (KeyError, TypeError, ValueError, OverflowError) as error:
         raise ValueError("Invalid SPDS AFI encoding metadata.") from error
+    original = tuple(image for image in run.images if not is_map_revision(image))
     if (len(fov) != 3 or len(tr_s) != 2 or len(matrix_xyz) != 3
             or any(type(size) is not int or size < 1 for size in matrix_xyz)
             or not np.all(np.isfinite((*fov, *tr_s))) or min(fov) <= 0 or not 0 < tr_s[0] < tr_s[1]
-            or len(run.images) > 3):
+            or len(original) > 3):
         raise ValueError("Invalid SPDS AFI image geometry or repetition times.")
 
     images = []
     b1_t = None
     shape = (1, *reversed(matrix_xyz))
     field_of_view_mm = np.asarray(fov, dtype=np.float32) * 1000
-    for index, image in enumerate(run.images):
+    for index, image in enumerate(original):
         if (image.data.shape != shape or image.data.dtype != _DTYPES[index]
                 or image.head.image_type != _TYPES[index] or image.head.image_index != index
                 or not np.array_equal(image.head.field_of_view, field_of_view_mm)

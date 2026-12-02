@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 from acquisition_run import run_acquisition
 from control_system.interface import Controller
 from mrd_io import MrdRun, MrdWriter, effective_dwell_s, read_mrd
+from mrd_io.map_revisions import is_map_revision
 from sequences.spds.reconstruction import analyze_spds, reconstruct_spds_image
 from sequences.spds.spds import SpdsPlan
 
@@ -194,14 +195,15 @@ def read_spds_mrd(path: str | Path | MrdRun) -> SpdsResult:
         raise ValueError("Invalid SPDS encoding metadata.") from error
     if gamma is not None and (not np.isfinite(gamma) or gamma <= 0):
         raise ValueError("Invalid SPDS gyromagnetic ratio.")
-    if (len(fov) != 3 or len(delays) != 2 or len(shape) != 4 or len(run.images) > 3
+    original = tuple(image for image in run.images if not is_map_revision(image))
+    if (len(fov) != 3 or len(delays) != 2 or len(shape) != 4 or len(original) > 3
             or not np.all(np.isfinite((*fov, *delays, reference))) or min(fov) <= 0
             or not 0 < delays[0] < delays[1] or reference <= 0):
         raise ValueError("Invalid SPDS image geometry or receive reference.")
 
     images = []
     field = None
-    for index, image in enumerate(run.images):
+    for index, image in enumerate(original):
         frequency = _single_meta(image, _CARRIER)
         if (image.data.shape != shape or image.head.image_type != _TYPES[index]
                 or _single_meta(image, _PRODUCT) != _PRODUCTS[index]

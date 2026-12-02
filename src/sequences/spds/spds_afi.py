@@ -11,9 +11,7 @@ import pypulseq as pp
 from .spds import _LEAD_IN_S, _ceil_raster, _raster_aligned, _spds_mask_planes, _spds_point_count
 
 
-_SPOILER_CYCLES = 80.0
 _SPOILER_EXTENT_M = (0.22, 0.22, 0.22)
-_SPOILER_DURATION_S = 2e-3
 
 
 @dataclass(frozen=True)
@@ -49,6 +47,8 @@ class SpdsAfiTrPlan:
     n_dummies: int
     dwell_s: float
     freq_offset: float
+    spoiler_cycles: float
+    spoiler_duration_s: float
     _system: pp.Opts
     _rf: SimpleNamespace
     _adc: SimpleNamespace
@@ -124,9 +124,9 @@ class SpdsAfiTrPlan:
             "DwellTime": self.dwell_s,
             "Scans": self.n_scans,
             "DummyPairs": self.n_dummies,
-            "SpoilerCycles": _SPOILER_CYCLES,
+            "SpoilerCycles": self.spoiler_cycles,
             "SpoilerExtent": _SPOILER_EXTENT_M,
-            "SpoilerDuration": _SPOILER_DURATION_S,
+            "SpoilerDuration": self.spoiler_duration_s,
             "AFIContrastOrder": "after_long after_short",
             "ADCShift": 0.0,
             "Axes": "xyz",
@@ -193,6 +193,8 @@ def plan_spds_afi_trs(
     n_dummies: int = 10,
     grad_ramp_time: float = 400e-6,
     plateau_guard_s: float = 300e-6,
+    spoiler_cycles: float = 80.0,
+    spoiler_duration_s: float = 2e-3,
     freq_offset: float = 0.0,
 ) -> SpdsAfiTrPlan:
     """Plan a short/long TR pair for each Cartesian single-point encoding.
@@ -201,6 +203,8 @@ def plan_spds_afi_trs(
     to the centre of the first of two ADC samples. A singleton Z matrix
     gives an XY projection. Dummy pairs have RF and spoilers at the same
     times as measured pairs, with no ADC or encoding gradients.
+    Spoiler cycles refer to 22 cm on each physical axis. The spoiler
+    duration includes both ramps.
     """
     matrix = (n_x, n_y, n_z)
     _check_counts(matrix, n_scans, n_dummies)
@@ -214,7 +218,11 @@ def plan_spds_afi_trs(
         raise ValueError("SPDS AFI requires finite inputs.")
     if min(times) <= 0 or plateau_guard_s < 0 or not 0 < flip_deg < 90 or system.gamma <= 0:
         raise ValueError("Use positive timings, a nonnegative plateau guard and a flip angle below 90 degrees.")
+    if not np.all(np.isfinite((spoiler_cycles, spoiler_duration_s))) or min(spoiler_cycles, spoiler_duration_s) <= 0:
+        raise ValueError("Spoiler cycles and duration must be positive and finite.")
     for value, raster, name in (
+        (spoiler_duration_s, system.grad_raster_time, "Spoiler duration"),
+        (spoiler_duration_s, system.block_duration_raster, "Spoiler duration"),
         (tr_1, system.block_duration_raster, "TR1"),
         (tr_2, system.block_duration_raster, "TR2"),
         (rf_duration, system.rf_raster_time, "RF duration"),
@@ -238,18 +246,22 @@ def plan_spds_afi_trs(
     delay_s = adc.delay + dwell / 2 - rf_center
     encoding_s = _ceil_raster(pp.calc_duration(adc) + plateau_guard_s, system.grad_raster_time) + grad_ramp_time
     encoding_duration = pp.make_delay(encoding_s)
-    spoiled_s = encoding_s + _SPOILER_DURATION_S
+    spoiled_s = encoding_s + spoiler_duration_s
     if tr_1 < spoiled_s - 1e-12:
         raise ValueError(f"TR1 is too short for the RF, readout, encoding and spoilers. Minimum {spoiled_s*1e3:.6g} ms.")
-    spoilers = tuple(
-        pp.make_trapezoid(axis, area=_SPOILER_CYCLES / extent, duration=_SPOILER_DURATION_S, system=system)
-        for axis, extent in zip("xyz", _SPOILER_EXTENT_M, strict=True)
-    )
+    try:
+        spoilers = tuple(
+            pp.make_trapezoid(axis, area=spoiler_cycles / extent, duration=spoiler_duration_s, system=system)
+            for axis, extent in zip("xyz", _SPOILER_EXTENT_M, strict=True)
+        )
+    except (AssertionError, ValueError) as error:
+        raise ValueError("Spoiler exceeds the gradient limits. Increase spoiler duration or reduce spoiler cycles.") from error
     indices_zyx = np.argwhere(np.stack(tuple(_spds_mask_planes(matrix))))
     kspace_xyz = (indices_zyx[:, ::-1] - np.asarray(matrix) // 2) / fov
     return SpdsAfiTrPlan(
         matrix, tuple(map(float, fov)), (float(tr_1), float(tr_2)), float(delay_s), float(flip_deg), float(rf_duration),
-        indices_zyx, kspace_xyz, int(n_scans), int(n_dummies), float(dwell), float(freq_offset), system, rf, adc,
+        indices_zyx, kspace_xyz, int(n_scans), int(n_dummies), float(dwell), float(freq_offset),
+        float(spoiler_cycles), float(spoiler_duration_s), system, rf, adc,
         encoding_duration, grad_ramp_time, spoilers, (max(0.0, tr_1 - spoiled_s), tr_2 - spoiled_s),
     )
 

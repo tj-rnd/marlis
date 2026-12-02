@@ -131,6 +131,30 @@ def plan_rare_trs(
     that stay out of reconstruction. The transmit phases are fixed across
     averages, inversion uses the excitation phase, and every ADC has zero phase.
     """
+    return _plan_cartesian_trs(
+        sequence_name="rare", sampling=rare_sampling, system=system,
+        echo_spacing=echo_spacing, tr=tr, fov=fov, n_readout=n_readout,
+        n_ph1=n_ph1, n_ph2=n_ph2, dwell=dwell, etl=etl,
+        n_averages=n_averages, n_dummies=n_dummies, n_noise=n_noise, axes=axes,
+        rf_duration=rf_duration, flip_exc_deg=flip_exc_deg, flip_ref_deg=flip_ref_deg,
+        inversion_time=inversion_time, inversion_spoiler_flattop=inversion_spoiler_flattop,
+        flip_inv_deg=flip_inv_deg, order=order, elliptical=elliptical,
+        partial_fourier=partial_fourier, custom_mask=custom_mask,
+        grad_ramp_time=grad_ramp_time, pe_flattop=pe_flattop,
+        readout_correction_s=readout_correction_s, freq_offset=freq_offset,
+        rf_exc_phase_deg=rf_exc_phase_deg, rf_ref_phase_deg=rf_ref_phase_deg,
+    )
+
+
+def _plan_cartesian_trs(
+    *, sequence_name, sampling, system, echo_spacing, tr, fov, n_readout,
+    n_ph1, n_ph2, dwell, etl, n_averages, n_dummies, n_noise, axes, rf_duration,
+    flip_exc_deg, flip_ref_deg, inversion_time, inversion_spoiler_flattop,
+    flip_inv_deg, order, elliptical, partial_fourier, custom_mask,
+    grad_ramp_time, pe_flattop, readout_correction_s, freq_offset,
+    rf_exc_phase_deg, rf_ref_phase_deg,
+) -> RareTrPlan:
+    """Build Cartesian echo train timings and blocks around the chosen sampling plan."""
     noise_delay = 100e-6
     adc_shift = 0.0
     ramp = grad_ramp_time
@@ -161,7 +185,7 @@ def plan_rare_trs(
         raise ValueError("ADC dead time exceeds the intended readout delay.")
     if not isinstance(n_noise, (int, np.integer)) or isinstance(n_noise, (bool, np.bool_)) or n_noise < 0:
         raise ValueError("Noise count must be a nonnegative integer.")
-    mask, plan = rare_sampling(n_ph1, n_ph2, etl, order, elliptical, partial_fourier, custom_mask)
+    mask, plan = sampling(n_ph1, n_ph2, etl, order, elliptical, partial_fourier, custom_mask)
 
     # Together the two linear ramps contribute one ramp duration to the equivalent area time.
     pe_effective_time = pe_flattop + ramp
@@ -283,7 +307,7 @@ def plan_rare_trs(
     def append_noise_tr(sequence):
         add_block(sequence, tr, acquisition=noise_adc)
 
-    definitions = dict(Name="rare", EchoSpacing=echo_spacing, TR=tr, FOV=fov,
+    definitions = dict(Name=sequence_name, EchoSpacing=echo_spacing, TR=tr, FOV=fov,
                        Matrix=[n_readout, n_ph1, n_ph2], ETL=etl, Averages=n_averages,
                        Dummies=n_dummies, NoiseWindows=n_noise, NoiseDelay=noise_delay,
                        RFExcPhaseDeg=rf_exc_phase_deg, RFRefPhaseDeg=rf_ref_phase_deg,

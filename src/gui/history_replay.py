@@ -1,7 +1,9 @@
 """Reconstruct historical desktop results from a read-only snapshot of an MRD."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from itertools import groupby
+import json
 from math import isfinite
 from pathlib import Path
 import struct
@@ -10,26 +12,34 @@ import mrd
 import numpy as np
 
 from mrd_io import MrdRun, effective_dwell_s, read_mrd
+from mrd_io.map_revisions import MapProduct, append_map_revision, read_map_revisions
 from mrd_io.workflows.adc_mrd import read_dwi_series_mrd
 from mrd_io.workflows.dwi_mrd import read_dwi_encoding_mrd, reconstruct_dwi_mrd
 from mrd_io.workflows.echo_train_mrd import read_echo_train_mrd
 from mrd_io.workflows.pulseq_file_mrd import read_pulseq_file_mrd
 from mrd_io.workflows.rare_mrd import reconstruct_rare_mrd
 from mrd_io.workflows.rabiflops_mrd import analyze_rabiflops_mrd
+from mrd_io.workflows.relaxometry_mrd import read_relaxometry_mrd
 from mrd_io.workflows.shimming_mrd import read_shimming_mrd
 from mrd_io.workflows.spin_echo_1d_mrd import analyze_spin_echo_1d_mrd, gradient_phantom_lengths_m
 from mrd_io.workflows.spin_echo_rabiflops_mrd import analyze_spin_echo_rabiflops_mrd
 from mrd_io.workflows.spds_afi_mrd import read_spds_afi_mrd
 from mrd_io.workflows.spds_mrd import read_spds_mrd
 from mrd_io.workflows.spgr_mrd import read_spgr_mrd
-from sequences.dwi.adc import fit_adc_map
-from sequences.dwi.rapid import analyze_rapid, direction_label, directional_adc, fit_relative_gradient
+from sequences.dwi.adc import DEFAULT_ADC_THRESHOLD_FRACTION, fit_adc_map
+from sequences.dwi.rapid import (
+    DEFAULT_RAPID_THRESHOLD_FRACTION, analyze_rapid, direction_label, directional_adc, fit_relative_gradient,
+)
 from sequences.fid.fid import analyze_fid
 from sequences.fid.find_larmor import analyze_find_larmor
 from sequences.fid.rabiflops import _rabi_response
 from sequences.fid.shimming import analyze_shimming
 from sequences.noise.noise import analyze_noise
 from sequences.noise.noise_profile import analyze_noise_profile
+from sequences.relaxometry.mese import DEFAULT_T2_NOISE_MULTIPLIER, DEFAULT_T2_THRESHOLD_FRACTION, fit_t2_map
+from sequences.relaxometry.t1_map import DEFAULT_T1_THRESHOLD_FRACTION, fit_t1_map
+from sequences.spds.reconstruction import analyze_spds
+from sequences.spds.spds_afi import analyze_spds_afi
 from sequences.spin_echo.shimming_se import _analyze_echo_peak
 from sequences.spin_echo.spin_echo import analyze_spin_echo
 from sequences.spin_echo_1d.gradient_efficiency_1d import _calibration_profile, _measure_profile
@@ -41,11 +51,20 @@ from .echo_train_workflows import ECHO_TRAIN_INITIAL_SUMMARY, echo_train_views
 from .external_workflows import pulseq_window_series
 from .measurement_workflows import gradient_axis_summaries, gradient_summary_trace, noise_scan_view, projection_view
 from .rapid_figures import rapid_figures
+from .relaxometry_workflows import relaxometry_result_views
 from .spds_afi_workflow import spds_afi_result_views
 from .spds_workflow import spds_result_views
 from .spgr_workflow import spgr_calibration_fields, spgr_summaries
 from .shimming_views import shim_overviews, shim_trial_view
 from .workflows import CalibrationField, Curve, ResultView, VolumeView, WindowSeries, _sampling_values, _view
+
+
+@dataclass(frozen=True)
+class MapThreshold:
+    label: str
+    original: float
+    maximum: float
+    recalculate: Callable[[float], "HistoryResult"]
 
 
 @dataclass(frozen=True)
@@ -62,6 +81,11 @@ class HistoryResult:
     initial_summary: str | None = None
     window_series: WindowSeries | None = None
     snraware: dict[int | str, SnrawareComparison] = field(default_factory=dict)
+    map_threshold: MapThreshold | None = None
+    preview_threshold: float | None = None
+    map_versions: tuple[str, ...] = ()
+    map_version: int = 0
+    measurement_id: str | None = None
 
 
 _SIGNALS = {"fid", "fid_raw", "spin_echo", "spin_echo_raw"}
@@ -69,13 +93,25 @@ _FREQUENCY = {"find_larmor", "spin_echo_find_larmor"}
 _SHIMS = {"shimming", "spin_echo_shimming"}
 _RF = {"rabiflops", "spin_echo_rabiflops"}
 _NOISE = {"noise", "noise_profile"}
-_SNRAWARE = {"rare", "dwi", "adc_map", "rapid"}
+_DIFFUSION_SERIES = {"adc_map", "rapid"}
+_SNRAWARE = {"rare", "dwi"}
 _CALIBRATION_FIELDS = {
     "larmor_hz": ("Larmor frequency", "Hz"),
     "rf_full_scale_hz": ("RF full scale", "Hz"),
     "gradient_full_scale_t_per_m": ("Gradient full scale (X, Y, Z)", "T/m"),
     "shims_mt_per_m": ("Shim offsets (X, Y, Z)", "mT/m"),
 }
+
+
+def _offer_threshold(archived, label, original, refit):
+    def recalculate(value):
+        if not isfinite(value) or not 0 <= value <= control.maximum:
+            raise ValueError(f"{label} must be between 0 and {control.maximum:g}.")
+        result = archived if value == original else refit(value)
+        return replace(result, map_threshold=control, preview_threshold=None if value == original else value)
+
+    control = MapThreshold(label, original, max(99.99, original), recalculate)
+    return replace(archived, map_threshold=control)
 
 
 def _metadata(run):
@@ -364,7 +400,7 @@ def _cartesian(run, base, meta):
     return replace(base, view=volume)
 
 
-def _diffusion_series(run, base, _meta):
+def _diffusion_series(path, run, base):
     images, metadata, status = read_dwi_series_mrd(run, sequence_name=base.sequence_name)
     if not images:
         return replace(base, detail="Waiting for a complete diffusion volume.")
@@ -406,38 +442,92 @@ def _diffusion_series(run, base, _meta):
                 adc = directional_adc(reference, data, b)
                 volumes.append((direction_label(direction), "ADC map",
                                 volume(acquired[0], adc, "ADC map · Preliminary", adc=True)))
-        return replace(restored, volumes=tuple(volumes))
+        return _with_snraware(path, run, replace(restored, volumes=tuple(volumes)))
     b_values = [image.central_b for image in images]
     data = [image.reconstruction.image for image in images]
-    if not rapid:
-        ordered = sorted(zip(b_values, data), key=lambda item: item[0])
-        b, slices = zip(*ordered)
-        adc = fit_adc_map(slices, b)
-        volumes.append((None, "ADC Map", volume(images[0], adc.values_mm2_per_s, "ADC map",
-                                                adc=True, comparison_key="adc")))
-        return replace(restored, volumes=tuple(volumes))
-    try:
-        result = analyze_rapid(data, directions, b_values)
-        correction = fit_relative_gradient(result)
-        scales = metadata.get("gradient_full_scale_t_per_m")
-        candidates = None
-        options = ()
-        if scales is not None and len(scales) == 3:
-            candidates = tuple(tuple(scale * float(ratio) for scale, ratio in zip(scales, row, strict=True))
-                               for row in correction.multipliers)
-            options = tuple(
-                _calibration("gradient_full_scale_t_per_m", candidate, title=f"Hold {axis} fixed")[0]
-                for axis, candidate in zip("XYZ", candidates, strict=True)
-                if all(isfinite(item) and item > 0 for item in candidate)
-            )
-        summaries = rapid_figures(result, images[0].reconstruction.fov_m, axes,
-                                  correction=correction, candidate_scales=candidates)
-    except (ValueError, RuntimeError, ArithmeticError) as error:
-        return replace(restored, detail=f"RAPID diagnostics unavailable: {error}")
-    for direction, adc in enumerate(result.directional_maps, 1):
-        volumes.append((direction_label(direction), "ADC map", volume(images[0], adc, "ADC map",
-                                                                      adc=True, comparison_key=f"adc-{direction}")))
-    return replace(restored, summaries=summaries, volumes=tuple(volumes), calibration_options=options)
+
+    def fit_adc(volumes, fraction):
+        b, ordered = zip(*sorted(zip(b_values, volumes, strict=True), key=lambda item: item[0]))
+        return fit_adc_map(ordered, b, threshold_fraction=fraction).values_mm2_per_s
+
+    def render(fraction, *, preview=False):
+        selected = volumes.copy()
+        if not rapid:
+            adc = fit_adc(data, fraction)
+            selected.append((None, "ADC Map", volume(images[0], adc, "ADC map", adc=True, comparison_key="adc")))
+            return replace(restored, volumes=tuple(selected))
+        try:
+            result = analyze_rapid(data, directions, b_values, threshold_fraction=fraction)
+            correction = fit_relative_gradient(result)
+            scales = metadata.get("gradient_full_scale_t_per_m")
+            candidates = None
+            options = ()
+            if scales is not None and len(scales) == 3:
+                candidates = tuple(tuple(scale * float(ratio) for scale, ratio in zip(scales, row, strict=True))
+                                   for row in correction.multipliers)
+                if not preview:
+                    options = tuple(
+                        _calibration("gradient_full_scale_t_per_m", candidate, title=f"Hold {axis} fixed")[0]
+                        for axis, candidate in zip("XYZ", candidates, strict=True)
+                        if all(isfinite(item) and item > 0 for item in candidate)
+                    )
+            summaries = rapid_figures(result, images[0].reconstruction.fov_m, axes,
+                                      correction=correction, candidate_scales=candidates)
+        except (ValueError, RuntimeError, ArithmeticError) as error:
+            if preview:
+                raise
+            return replace(restored, detail=f"RAPID diagnostics unavailable: {error}")
+        for direction, adc in enumerate(result.directional_maps, 1):
+            selected.append((direction_label(direction), "ADC map", volume(images[0], adc, "ADC map",
+                                                                           adc=True, comparison_key=f"adc-{direction}")))
+        return replace(restored, summaries=summaries, volumes=tuple(selected), calibration_options=options)
+
+    original = DEFAULT_RAPID_THRESHOLD_FRACTION if rapid else DEFAULT_ADC_THRESHOLD_FRACTION
+    archived = _with_snraware(path, run, render(original))
+
+    def refit(percent):
+        fraction = percent / 100
+        updated = render(fraction, preview=True)
+        raw_maps = {view.comparison_key: view.image for _, _, view in updated.volumes if view.adc_map}
+
+        def fit_stage(volumes):
+            if not rapid:
+                return {"adc": fit_adc(volumes, fraction)}
+            maps = analyze_rapid(volumes, directions, b_values, threshold_fraction=fraction).directional_maps
+            return {f"adc-{index}": data for index, data in enumerate(maps, 1)}
+
+        comparisons, detail = _refit_diffusion_stages(archived.snraware, len(images), raw_maps, fit_stage)
+        return replace(updated, snraware=comparisons, detail=detail)
+
+    label = "Mean-reference threshold (%)" if rapid else "Smoothed low-b reference threshold (%)"
+    return _offer_threshold(archived, label, original * 100, refit)
+
+
+def _refit_diffusion_stages(archive, source_count, raw_maps, fit):
+    comparisons = {key: value for key, value in archive.items() if isinstance(key, int)}
+    source = tuple(comparisons.get(index) for index in range(source_count))
+    if not comparisons or any(item is None for item in source):
+        detail = "Recalculated maps use the acquired series. Stored comparison volumes are incomplete." if archive else ""
+        return comparisons, detail
+
+    detail = []
+
+    def stage(attribute, label):
+        volumes = tuple(getattr(item, attribute) for item in source)
+        if any(volume is None for volume in volumes):
+            return {}
+        try:
+            return fit(volumes)
+        except (ValueError, RuntimeError, ArithmeticError) as error:
+            detail.append(f"{label} map unavailable at this threshold: {error}")
+            return {}
+
+    snraware = stage("image", "SNRAware")
+    corrected = stage("q_corrected", "Q-corrected") if snraware else {}
+    for key, denoised in snraware.items():
+        qc = archive[key].qc if key in archive else ()
+        comparisons[key] = SnrawareComparison(denoised, qc, raw=raw_maps[key], q_corrected=corrected.get(key))
+    return comparisons, "\n".join(detail)
 
 
 def _echo_train(run, base, _meta):
@@ -447,18 +537,79 @@ def _echo_train(run, base, _meta):
     return replace(base, summaries=echo_train_views(result), initial_summary=ECHO_TRAIN_INITIAL_SUMMARY)
 
 
-def _spds(run, base, _meta):
+def _series_views(result, items):
+    return replace(result, volumes=tuple((None, label, view) for label, view in items))
+
+
+def _spds(run, base, meta):
     result = read_spds_mrd(run)
-    volumes = tuple((None, label, view) for label, view in spds_result_views(result))
-    return replace(base, volumes=volumes)
+    archived = _series_views(base, spds_result_views(result))
+    if result.delta_b0_t is None or result.gamma_hz_per_t is None:
+        return archived
+    encoding = json.loads(meta["qa.spds.v1"])
+    threshold = encoding.get("threshold_fraction")
+    if (type(threshold) not in (int, float) or not 0 <= threshold < 1
+            or "spectrum_to_rf_sign" not in encoding):
+        return archived
+
+    def refit(percent):
+        delay_a, delay_b = result.delays_s
+        field = analyze_spds(
+            *result.images, delay_a_s=delay_a, delay_b_s=delay_b, gamma_hz_per_t=result.gamma_hz_per_t,
+            spectrum_to_rf_sign=encoding["spectrum_to_rf_sign"], threshold_fraction=percent / 100,
+        ).delta_b0_t.astype(np.float32)
+        return _series_views(base, spds_result_views(replace(result, delta_b0_t=field)))
+
+    return _offer_threshold(archived, "Magnitude threshold (%)", threshold * 100, refit)
 
 
-def _spds_afi(run, base, _meta):
+def _spds_afi(run, base, meta):
     result = read_spds_afi_mrd(run)
-    volumes = tuple((None, label, view) for label, view in spds_afi_result_views(result))
-    if not volumes:
+    views = spds_afi_result_views(result)
+    if not views:
         return replace(base, detail="No SPDS AFI images are available.")
-    return replace(base, volumes=volumes)
+    archived = _series_views(base, views)
+    if result.b1_t is None:
+        return archived
+    encoding = json.loads(meta["qa.spds_afi.v1"])
+    threshold = encoding.get("threshold_fraction")
+    if (type(threshold) not in (int, float) or not 0 <= threshold < 1
+            or not {"rf_duration_s", "gamma_hz_per_t"} <= encoding.keys()):
+        return archived
+
+    def refit(percent):
+        field = analyze_spds_afi(
+            *result.images, tr_s=result.tr_s, rf_duration_s=encoding["rf_duration_s"],
+            gamma_hz_per_t=encoding["gamma_hz_per_t"], threshold_fraction=percent / 100,
+        ).astype(np.float32)
+        return _series_views(base, spds_afi_result_views(replace(result, b1_t=field)))
+
+    return _offer_threshold(archived, "Magnitude threshold (%)", threshold * 100, refit)
+
+
+def _relaxometry(run, base, _meta):
+    result = read_relaxometry_mrd(run)
+    views = relaxometry_result_views(result)
+    if not views:
+        return replace(base, detail="No complete relaxometry images are available.")
+    archived = _series_views(base, views)
+    if result.map_s is None:
+        return archived
+
+    def build_map(**parameters):
+        fit = fit_t1_map if result.sequence_name == "t1_map" else fit_t2_map
+        values = fit(result.images, result.times_s, **parameters).astype(np.float32)
+        return _series_views(base, relaxometry_result_views(replace(result, map_s=values)))
+
+    if result.sequence_name == "t1_map":
+        return _offer_threshold(archived, "Longest-TI reference threshold (%)", DEFAULT_T1_THRESHOLD_FRACTION * 100,
+                                lambda percent: build_map(threshold_fraction=percent / 100))
+    if result.noise_sigma_mv is not None:
+        return _offer_threshold(archived, "Echo signal cutoff (× noise σ)", DEFAULT_T2_NOISE_MULTIPLIER,
+                                lambda multiplier: build_map(noise_sigma=result.noise_sigma_mv,
+                                                             noise_multiplier=multiplier))
+    return _offer_threshold(archived, "First-echo reference threshold (%)", DEFAULT_T2_THRESHOLD_FRACTION * 100,
+                            lambda percent: build_map(threshold_fraction=percent / 100))
 
 
 def _spgr(run, base, _meta):
@@ -491,8 +642,8 @@ _ANALYZERS = {
     "spds_afi": _spds_afi,
     "spgr": _spgr,
     "pulseq_file": _pulseq_file,
-    "adc_map": _diffusion_series,
-    "rapid": _diffusion_series,
+    "t1_map": _relaxometry,
+    "t2_map": _relaxometry,
 }
 
 
@@ -529,16 +680,125 @@ def _with_snraware(path: Path, run: MrdRun, result: HistoryResult) -> HistoryRes
     return replace(result, snraware=comparisons, detail="\n".join(detail))
 
 
-def load_history(path: Path) -> HistoryResult:
+def _map_products(result):
+    products = []
+    for _, _, view in result.volumes:
+        if not view.adc_map and view.field_map_levels is None:
+            continue
+        key = view.comparison_key if view.adc_map else "map"
+        def item(stage, data):
+            return MapProduct(key, stage, data, view.axes, view.fov_m)
+        products.append(item("raw", view.image))
+        comparison = result.snraware.get(key)
+        if comparison is not None:
+            if comparison.q_corrected is not None:
+                products.append(item("q_corrected", comparison.q_corrected))
+            products.append(item("snraware", comparison.image))
+    return tuple(products)
+
+
+def save_history_map(path: Path, preview: HistoryResult, threshold: float) -> None:
+    """Save the displayed refit as a new derived version of the same acquisition."""
+    spec = preview.map_threshold
+    if (preview.status != "completed" or preview.measurement_id is None or spec is None
+            or preview.preview_threshold != threshold):
+        raise ValueError("Recalculate a completed acquisition before saving a map version.")
+    append_map_revision(
+        path, expected_measurement_id=preview.measurement_id, sequence_name=preview.sequence_name,
+        threshold_label=spec.label, threshold_value=threshold, products=_map_products(preview),
+    )
+
+
+def _saved_diffusion_maps(archived, revision):
+    view = archived
+    rapid = archived.sequence_name == "rapid"
+    if rapid:
+        # The RAPID summary plots use the source data at the saved threshold.
+        try:
+            view = archived.map_threshold.recalculate(revision.threshold_value)
+        except (ValueError, RuntimeError, ArithmeticError) as error:
+            view = replace(archived, summaries=(), detail=f"RAPID diagnostics unavailable: {error}")
+    products = revision.products
+    volumes = [(group, label, item) for group, label, item in view.volumes if not item.adc_map]
+    reference = volumes[0][2]
+    comparisons = {key: comparison for key, comparison in archived.snraware.items() if isinstance(key, int)}
+    for (key, stage), data in products.items():
+        if stage != "raw":
+            continue
+        group = direction_label(int(key.removeprefix("adc-"))) if rapid else None
+        volume = replace(reference, image=data, kspace=None, sequence_label="ADC map", central_b=None,
+                         adc_map=True, comparison_key=key)
+        volumes.append((group, "ADC map" if rapid else "ADC Map", volume))
+        if (key, "snraware") in products:
+            old = archived.snraware.get(key)
+            comparisons[key] = SnrawareComparison(
+                products[key, "snraware"], old.qc if old is not None else (), raw=data,
+                q_corrected=products.get((key, "q_corrected")),
+            )
+    return replace(view, volumes=tuple(volumes), snraware=comparisons, calibration_options=())
+
+
+def _saved_map(archived, run, revision):
+    name = archived.sequence_name
+    if name in _DIFFUSION_SERIES:
+        return _saved_diffusion_maps(archived, revision)
+    data = revision.products["map", "raw"]
+    if name == "spds":
+        items = spds_result_views(replace(read_spds_mrd(run), delta_b0_t=data))
+    elif name == "spds_afi":
+        items = spds_afi_result_views(replace(read_spds_afi_mrd(run), b1_t=data))
+    else:
+        items = relaxometry_result_views(replace(read_relaxometry_mrd(run), map_s=data))
+    return _series_views(archived, items)
+
+
+def _with_map_versions(original, run, requested):
+    if original.map_threshold is None:
+        return original
+    try:
+        revisions = read_map_revisions(run)
+    except ValueError as error:
+        if requested not in (None, 0):
+            raise
+        detail = "\n".join(filter(None, (original.detail, f"Saved versions unavailable: {error}")))
+        return replace(original, detail=detail)
+    labels = () if not revisions else (
+        "Original", *(
+            f"Version {index} · {item.threshold_value:g}{'%' if '%' in item.threshold_label else ' × σ'}"
+            for index, item in enumerate(revisions, 1)
+        ),
+    )
+    selected = len(revisions) if requested is None else requested
+    if not 0 <= selected <= len(revisions):
+        raise ValueError("This map version is unavailable.")
+    original = replace(original, map_versions=labels)
+    if selected == 0:
+        return original
+    revision = revisions[selected - 1]
+    result = _saved_map(original, run, revision)
+
+    def recalculate(value):
+        preview = original.map_threshold.recalculate(value)
+        return replace(preview, map_threshold=spec, map_versions=labels, map_version=selected,
+                       preview_threshold=value, calibration_options=())
+
+    spec = replace(original.map_threshold, original=revision.threshold_value, recalculate=recalculate)
+    return replace(result, map_threshold=spec, map_versions=labels, map_version=selected, preview_threshold=None)
+
+
+def load_history(path: Path, map_version: int | None = None) -> HistoryResult:
     """Build navigation-ready views and proposals without changing the source MRD."""
     run = read_mrd(path)
     info = run.header.measurement_information
     name = (info.sequence_name if info is not None else None) or "Unknown"
-    base = HistoryResult(name, run.status, scanner_profile=run.scanner_profile)
+    base = HistoryResult(name, run.status, scanner_profile=run.scanner_profile,
+                         measurement_id=info.measurement_id if info is not None else None)
     if not run.acquisitions:
         return replace(base, detail="No complete ADC windows are available.")
     if name in _SIGNALS:
         result = replace(base, view=_signal(run.acquisitions, echo=name.startswith("spin_echo")))
+    elif name in _DIFFUSION_SERIES:
+        result = _diffusion_series(path, run, base)
     elif name in _ANALYZERS:
         result = _ANALYZERS[name](run, base, _metadata(run))
     else:
@@ -549,4 +809,4 @@ def load_history(path: Path) -> HistoryResult:
         result = _with_snraware(path, run, result)
     if not (result.view or result.acquisitions or result.volumes or result.summaries or result.window_series or result.detail):
         result = replace(result, detail="Waiting for a complete acquisition.")
-    return result
+    return _with_map_versions(result, run, map_version)

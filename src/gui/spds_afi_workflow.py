@@ -51,7 +51,8 @@ def spds_afi_result_views(result) -> tuple[tuple[str, VolumeView], ...]:
         high = float(valid.max()) if valid.size else 0.0
         view = VolumeView(field, None, result.fov_m, "xyz", None, False, _MAP_LABEL,
                           field_map_levels=(0.0, high or 1e-6), field_map_label="B₁⁺ (µT)",
-                          show_slice_position=True, orthogonal_planes=field.shape[0] > 1)
+                          show_slice_position=True, orthogonal_planes=field.shape[0] > 1,
+                          allow_interpolation=True)
         views.append((_MAP_LABEL, view))
     return tuple(views)
 

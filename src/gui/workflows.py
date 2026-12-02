@@ -23,6 +23,8 @@ from sequences.fid.fid import FidAnalysis, analyze_fid, build_fid
 from sequences.fid.shimming import ShimOffsets
 from sequences.spin_echo.spin_echo import SpinEchoAnalysis, analyze_spin_echo
 
+from .field_map_display import interpolate_field_slice
+
 if TYPE_CHECKING:
     from pypulseq import Opts
 
@@ -180,13 +182,20 @@ class VolumeView:
     comparison_key: int | str | None = None
     field_peak_to_peak_ppm: float | None = None
     field_map_label: str | None = None
+    field_map_scale: float = 1e6
+    allow_interpolation: bool = False
+
+    def slice_count(self, interpolation_factor: int = 1) -> int:
+        factor = interpolation_factor if self.allow_interpolation else 1
+        return (self.image.shape[0] - 1) * factor + 1
 
     def plane(self, index: int, *, kspace: bool, phase: bool = False,
-              comparison: SnrawareComparison | None = None) -> ResultView:
+              comparison: SnrawareComparison | None = None, interpolation_factor: int = 1) -> ResultView:
         slices, rows, columns = self.image.shape
+        factor = interpolation_factor if self.allow_interpolation else 1
         details = []
         if self.show_slice_position:
-            position_mm = (index - (slices - 1) / 2) * self.fov_m[2] * 1000 / slices
+            position_mm = (index / factor - (slices - 1) / 2) * self.fov_m[2] * 1000 / slices
             details.append(f"{self.axes[2].upper()} = {position_mm:.5g} mm")
         if self.field_reference_hz is not None:
             details.append(f"Relative to the {self.field_reference_hz / 1e6:.6g} MHz receiver carrier")
@@ -203,7 +212,7 @@ class VolumeView:
                 details.append("Preliminary mask from the starting reference")
         elif self.field_map_levels is not None:
             width, height = (dimension * 1000 for dimension in self.fov_m[:2])
-            low, high = (value * 1e6 for value in self.field_map_levels)
+            low, high = (value * self.field_map_scale for value in self.field_map_levels)
             if self.field_map_label is None:
                 label = "ΔB₀ (µT)"
                 ticks = (low, low / 2, 0., high / 2, high)
@@ -217,11 +226,12 @@ class VolumeView:
                 label = self.field_map_label
                 ticks = tuple(map(float, np.linspace(low, high, 5)))
                 colors = "viridis"
+            values = interpolate_field_slice(self.image, index, factor)
             image = Image(self.sequence_label, f"{self.axes[0]} (mm)", f"{self.axes[1]} (mm)",
-                          (-width / 2, -height / 2, width, height), self.image[index] * 1e6, (low, high),
+                          (-width / 2, -height / 2, width, height), values * self.field_map_scale, (low, high),
                           colorbar_label=label, colorbar_ticks=ticks, color_map=colors, colorbar_fit_labels=True)
-            if not np.isfinite(self.image[index]).any():
-                details.append("No valid field estimates on this slice")
+            if not np.isfinite(values).any():
+                details.append("No valid estimates on this slice")
         elif phase:
             width, height = (dimension * 1000 for dimension in self.fov_m[:2])
             angle = np.angle(self.image[index])

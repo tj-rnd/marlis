@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QSlider, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QSlider, QSpinBox, QWidget
 
 from snraware.comparison import SnrawareComparison
 
@@ -36,6 +36,15 @@ class ResultNavigation(QWidget):
         self.plane.setAccessibleName("Slice plane")
         self.plane.addItems(["XY", *_PLANE_ORDERS])
         self.plane.currentIndexChanged.connect(self._display)
+        self.interpolation_factor = QSpinBox()
+        self.interpolation_factor.setRange(1, 8)
+        self.interpolation_factor.setPrefix("×")
+        self.interpolation_factor.setSpecialValueText("×1 (original)")
+        self.interpolation_factor.setKeyboardTracking(False)
+        self.interpolation_factor.setAccessibleName("Interpolation factor")
+        self.interpolation_factor.valueChanged.connect(self._display)
+        self.interpolation_label = QLabel("Interpolation")
+        self.interpolation_label.setBuddy(self.interpolation_factor)
         self.legend = QCheckBox("Show legend")
         self.legend.toggled.connect(self._display)
         self.index = QSlider(Qt.Orientation.Horizontal)
@@ -47,6 +56,8 @@ class ResultNavigation(QWidget):
         row.addWidget(self.group_item)
         row.addWidget(self.component)
         row.addWidget(self.plane)
+        row.addWidget(self.interpolation_label)
+        row.addWidget(self.interpolation_factor)
         row.addWidget(self.index, 1)
         row.addWidget(self.label)
         row.addWidget(self.legend)
@@ -64,10 +75,14 @@ class ResultNavigation(QWidget):
         self._snraware: dict[int | str, SnrawareComparison] = {}
         self._selection: dict[str, str] = {}
         self._slice_plane = "XY"
-        self._slice_positions: dict[str, int] = {}
+        self._slice_positions: dict[str, tuple[int, int]] = {}
         self.group_item.hide()
         self.component.hide()
         self.plane.hide()
+        self.interpolation_label.hide()
+        self.interpolation_factor.hide()
+        with QSignalBlocker(self.interpolation_factor):
+            self.interpolation_factor.setValue(1)
         self.legend.hide()
         self.mode.setMinimumWidth(0)
         with QSignalBlocker(self.mode), QSignalBlocker(self.index), QSignalBlocker(self.component):
@@ -201,7 +216,8 @@ class ResultNavigation(QWidget):
         self._snraware = comparisons
         self._display()
 
-    def _volume_plane(self, volume, index, *, kspace=False, phase=False, array_order=None):
+    def _volume_plane(self, volume, index, *, kspace=False, phase=False, array_order=None,
+                      interpolation_factor=1):
         comparison = self._snraware.get(volume.comparison_key)
         if comparison is not None and array_order is not None:
             comparison = replace(
@@ -210,7 +226,8 @@ class ResultNavigation(QWidget):
                 raw=None if comparison.raw is None else comparison.raw.transpose(array_order),
                 q_corrected=None if comparison.q_corrected is None else comparison.q_corrected.transpose(array_order),
             )
-        return volume.plane(index, kspace=kspace, phase=phase, comparison=comparison)
+        return volume.plane(index, kspace=kspace, phase=phase, comparison=comparison,
+                            interpolation_factor=interpolation_factor)
 
     def _series_plane(self, volume: VolumeView, *, phase: bool) -> ResultView:
         plane = self.plane.currentText() if volume.orthogonal_planes else "XY"
@@ -221,21 +238,28 @@ class ResultNavigation(QWidget):
                              fov_m=tuple(volume.fov_m[axis] for axis in spatial_order),
                              axes="".join(volume.axes[axis] for axis in spatial_order))
 
-        count = volume.image.shape[0]
-        plane_changed = self._slice_plane != plane
-        if plane_changed:
-            self._slice_positions[self._slice_plane] = self.index.value()
+        factor = self.interpolation_factor.value() if volume.allow_interpolation else 1
+        count = volume.slice_count(factor)
+        position = (self.index.value(), self.index.maximum())
+        if self._slice_plane != plane:
+            self._slice_positions[self._slice_plane] = position
             self._slice_plane = plane
+            position = self._slice_positions.get(plane, (count // 2 + 1, count))
+        previous, previous_count = position
+        if previous_count != count:
+            # Retain the nearest physical slice when the spacing changes.
+            previous = (round((previous - 1) * (count - 1) / (previous_count - 1)) + 1
+                        if previous_count > 1 else count // 2 + 1)
         with QSignalBlocker(self.index):
             self.index.setRange(1, count)
-            if plane_changed:
-                self.index.setValue(self._slice_positions.get(plane, count // 2 + 1))
+            self.index.setValue(previous)
         value = self.index.value()
         axis = volume.axes[2].upper() if volume.orthogonal_planes else "Image"
         self.index.setEnabled(count > 1)
         self.index.setAccessibleName(f"{axis} slice")
         self.label.setText(f"{axis} slice {value} / {count}")
-        return self._volume_plane(volume, value - 1, phase=phase, array_order=array_order)
+        return self._volume_plane(volume, value - 1, phase=phase, array_order=array_order,
+                                  interpolation_factor=factor)
 
     def _display(self):
         mode = self.mode.currentIndex()
@@ -260,6 +284,9 @@ class ResultNavigation(QWidget):
         phase_available = series is not None and series.show_phase
         self.component.setVisible(phase_available)
         self.plane.setVisible(series is not None and series.orthogonal_planes)
+        can_interpolate = series is not None and series.allow_interpolation
+        self.interpolation_label.setVisible(can_interpolate)
+        self.interpolation_factor.setVisible(can_interpolate)
         dense_legend = False
         indexed = self._volume is not None or series is not None or group_visible or acquisition_visible
         self.index.setVisible(indexed)

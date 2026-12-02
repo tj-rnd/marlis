@@ -18,6 +18,7 @@ DIRECTIONS = (
 DEFAULT_AMPLITUDES_MTM = (4., 8., 12.)
 DEFAULTS = dict(diff_flat_time=.04, diff_delta=.06, prep_te=.12,
                 n_readout=40, n_ph1=40, n_ph2=12)
+DEFAULT_RAPID_THRESHOLD_FRACTION = 0.20
 UNIFORM_DISPERSION = float(np.degrees(np.arccos(1 / np.sqrt(3))))
 
 
@@ -64,8 +65,8 @@ def build_rapid_series(*, system, amplitudes_mtm=DEFAULT_AMPLITUDES_MTM, **dwi_p
     return tuple(series), tuple(index for index, _ in schedule)
 
 
-def _mask(reference, weighted):
-    return binary_erosion((reference > .2 * reference.max())
+def _mask(reference, weighted, *, threshold_fraction=DEFAULT_RAPID_THRESHOLD_FRACTION):
+    return binary_erosion((reference > threshold_fraction * reference.max())
                           & np.all(np.isfinite(weighted) & (weighted > 0), axis=0))
 
 
@@ -125,8 +126,10 @@ class RapidAnalysis:
     interval_deg: tuple[float, float]
 
 
-def analyze_rapid(images, direction_ids, b_values):
-    """Apply the red-ball positive-shell analysis to complete RAPID image volumes."""
+def analyze_rapid(images, direction_ids, b_values, *, threshold_fraction=DEFAULT_RAPID_THRESHOLD_FRACTION):
+    """Fit positive shells within the eroded mask from the mean reference image."""
+    if not np.isfinite(threshold_fraction) or not 0 <= threshold_fraction < 1:
+        raise ValueError("RAPID mask threshold fraction must be in [0, 1).")
     signals = np.abs(np.asarray(images, dtype=np.complex128))
     ids, b = np.asarray(direction_ids), np.asarray(b_values, dtype=float)
     if (signals.ndim != 4 or ids.shape != (len(signals),) or b.shape != ids.shape
@@ -142,7 +145,7 @@ def analyze_rapid(images, direction_ids, b_values):
         raise ValueError("RAPID requires distinct positive b-values in each direction.")
     refs = signals[ids == 0]
     reference = refs.mean(axis=0)
-    roi = _mask(reference, signals)
+    roi = _mask(reference, signals, threshold_fraction=threshold_fraction)
     if not roi.any():
         raise ValueError("The shared RAPID interior mask is empty.")
     weighted = signals[:, roi][indices]

@@ -33,7 +33,7 @@ def _field_volume(result):
         field, None, result.fov_m, "xyz", None, False, "B₀ offset map",
         field_map_levels=(-bound, bound), field_reference_hz=result.reference_frequency_hz,
         show_slice_position=True, orthogonal_planes=field.shape[0] > 1,
-        field_peak_to_peak_ppm=peak_to_peak_ppm,
+        field_peak_to_peak_ppm=peak_to_peak_ppm, allow_interpolation=True,
     )
 
 

@@ -12,7 +12,7 @@ from sequences.external.pulseq_file import load_external_preview, pulseq_files_i
 
 from .cartesian_workflows import cartesian_parameters
 from .external_dialogs import existing_pulseq_file
-from .preview_plan import PreviewSelection, SequencePreviewPlan
+from .preview_plan import PreviewSelection, SequencePreviewPlan, TrPreviewPlan
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -20,7 +20,6 @@ if TYPE_CHECKING:
 
     from pypulseq import Opts
     from scanner.system_settings import ScannerSettings
-    from sequences.dwi.dwi import DwiTrPlan
 
     from .workflows import Values
 
@@ -28,7 +27,7 @@ if TYPE_CHECKING:
 _SPAN_LENGTHS = (32, 8, 1)
 
 
-def _dwi_series_preview(labels: tuple[str, ...], plan_volume: Callable[[int], DwiTrPlan]) -> SequencePreviewPlan:
+def cartesian_series_preview(labels: tuple[str, ...], plan_volume: Callable[[int], TrPreviewPlan]) -> SequencePreviewPlan:
     selected_plan = lru_cache(maxsize=1)(plan_volume)
 
     def kinds(prefix):
@@ -56,7 +55,7 @@ def preview_adc_map(system: Opts, values: Values, scanner: ScannerSettings | Non
     def plan_volume(index):
         return plan_dwi_trs(system=system, diff_grad_amplitude=amplitudes[index], **parameters)
 
-    return _dwi_series_preview(tuple(f"{amplitude:g} mT/m" for amplitude in amplitudes), plan_volume)
+    return cartesian_series_preview(tuple(f"{amplitude:g} mT/m" for amplitude in amplitudes), plan_volume)
 
 
 def preview_rapid(system: Opts, values: Values, scanner: ScannerSettings | None = None) -> SequencePreviewPlan:
@@ -74,7 +73,7 @@ def preview_rapid(system: Opts, values: Values, scanner: ScannerSettings | None 
         *(f"{direction_label(direction)} · {amplitude:g} mT/m" for direction, amplitude in schedule[1:-1]),
         "Reference · End",
     )
-    return _dwi_series_preview(labels, plan_volume)
+    return cartesian_series_preview(labels, plan_volume)
 
 
 def preview_external_file(system: Opts, values: Values, scanner: ScannerSettings | None = None) -> SequencePreviewPlan:

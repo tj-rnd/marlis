@@ -12,6 +12,7 @@ from .dwi import DwiPlan, build_dwi, central_line_b_value
 
 DEFAULT_AMPLITUDES_MTM = (0.0, 12.0, 24.0)
 ADC_DEFAULT_PHASE2 = 40
+DEFAULT_ADC_THRESHOLD_FRACTION = 0.13
 
 
 @dataclass(frozen=True)
@@ -52,17 +53,21 @@ class AdcMap:
     valid: NDArray[np.bool_]
 
 
-def fit_adc_map(images: ArrayLike, b_values: ArrayLike) -> AdcMap:
-    """Fit log magnitude versus nominal central-line b, with a free intercept."""
+def fit_adc_map(
+    images: ArrayLike, b_values: ArrayLike, *, threshold_fraction: float = DEFAULT_ADC_THRESHOLD_FRACTION,
+) -> AdcMap:
+    """Fit log magnitude against nominal b inside a smoothed low-b reference mask."""
     data = np.asarray(images)
     b = np.asarray(b_values, dtype=float)
     if (data.ndim != 4 or min(data.shape) == 0 or b.shape != (data.shape[0],)
             or len(b) < 2 or not np.all(np.isfinite(b)) or np.any(b[1:] <= b[:-1])):
         raise ValueError("Supply matching [weighting, ph2, ph1, readout] images and increasing fit b-values.")
+    if not np.isfinite(threshold_fraction) or not 0 <= threshold_fraction < 1:
+        raise ValueError("ADC mask threshold fraction must be in [0, 1).")
     magnitude = np.abs(data)
     reference = np.where(np.isfinite(magnitude[0]), magnitude[0], 0)
     smooth = ndimage.gaussian_filter(reference, 1.5)
-    components, count = ndimage.label(smooth > 0.13 * smooth.max())
+    components, count = ndimage.label(smooth > threshold_fraction * smooth.max())
     mask = np.zeros(reference.shape, dtype=bool)
     if count:
         sizes = np.bincount(components.ravel(), minlength=count + 1)

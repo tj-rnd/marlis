@@ -192,7 +192,8 @@ def _legacy_inputs(header: mrd.Header, workflow_id: str, meta: dict) -> dict:
         return dict(_select(plan, dwell="requested_dwell_s", n_scans="scans_per_contrast",
                             delay_s="delay_s", rf_duration="rf_duration_s", flip_deg="nominal_flip_deg",
                             freq_offset="frequency_offset_hz", n_dummies="n_dummies",
-                            grad_ramp_time="grad_ramp_time_s", plateau_guard_s="plateau_guard_s"),
+                            grad_ramp_time="grad_ramp_time_s", plateau_guard_s="plateau_guard_s",
+                            spoiler_cycles="spoiler_cycles", spoiler_duration_s="spoiler_duration_s"),
                     tr_1=tr_1, tr_2=tr_2, fov_m=_positive_triple(plan.get("fov_m_xyz")),
                     threshold_fraction=threshold if _number(threshold) and 0 <= threshold < 1 else None,
                     **dict(zip(("n_x", "n_y", "n_z"), _positive_triple(plan.get("matrix_xyz")) or ())))
