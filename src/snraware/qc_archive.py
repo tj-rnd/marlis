@@ -30,6 +30,7 @@ _DENOISING_VALUES = (
     "slice_index", "correlation", "moran_i", "relative_l2", "warnings", "run_id", "inference_seconds",
 )
 _REDEEM_NORMALIZATION_FIELD = "redeem_background"
+_BACKGROUND_ROI_ARRAY = "background_roi_magnitude"
 _REDEEM_DENOISING_FIELD = "redeem_measures"
 
 
@@ -71,6 +72,23 @@ def _validate_redeem_background(background: dict) -> None:
                 and (not isinstance(expected, list) or len(expected) != len(counts)
                      or any(not _number(value) or value < 0 for value in expected))):
             raise ValueError("Invalid REDEEM normalization QC histogram reference.")
+
+
+def _validate_background_roi_reference(reference, background, shape, depth):
+    if (not _numeric_array(reference, 2, "f") or reference.dtype != np.dtype(np.float32)
+            or reference.shape != shape or np.any(reference < 0)):
+        raise ValueError("Invalid SNRAware QC background ROI magnitude.")
+    roi = background.get("roi") if isinstance(background, dict) else None
+    if not isinstance(roi, dict):
+        raise ValueError("SNRAware QC background magnitude requires a matching ROI.")
+    index, bounds = roi.get("slice_index"), roi.get("xyxy")
+    if (not _integer(index) or not 0 <= index < depth or not isinstance(bounds, list)
+            or len(bounds) != 4 or any(not _integer(value) for value in bounds)):
+        raise ValueError("Invalid SNRAware QC background ROI bounds.")
+    x0, y0, x1, y1 = bounds
+    height, width = shape
+    if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height):
+        raise ValueError("Invalid SNRAware QC background ROI bounds.")
 
 
 def _validate_redeem_measures(measures: dict, depth: int) -> None:
@@ -144,6 +162,10 @@ def _validate_report(report: SnrawareQC) -> None:
         if denoise.redeem_measures is None:
             raise ValueError("REDEEM normalization QC requires the matching denoising QC.")
         _validate_redeem_background(norm.redeem_background)
+    if norm.background_roi_magnitude is not None:
+        _validate_background_roi_reference(
+            norm.background_roi_magnitude, norm.redeem_background, residual.shape, rms.size,
+        )
     for warnings in (norm.warnings, denoise.warnings):
         if not isinstance(warnings, tuple) or any(not isinstance(warning, str) for warning in warnings):
             raise ValueError("Invalid SNRAware QC warnings.")
@@ -198,7 +220,7 @@ def write_snraware_qc(
                 records.append({
                     "normalization": _save_record(
                         arrays, f"{index}_norm", report.normalization,
-                        _NORMALIZATION_ARRAYS + _HOLDOUT_ARRAYS, _NORMALIZATION_VALUES,
+                        _NORMALIZATION_ARRAYS + _HOLDOUT_ARRAYS + (_BACKGROUND_ROI_ARRAY,), _NORMALIZATION_VALUES,
                         _REDEEM_NORMALIZATION_FIELD,
                     ),
                     "denoising": _save_record(
@@ -252,7 +274,11 @@ def _load_record(arrays, records, index: int, version: int) -> SnrawareQC:
             if not isinstance(group[name], list):
                 raise ValueError("Invalid SNRAware QC record values.")
             group[name] = tuple(group[name])
+    reference = arrays.get(f"{index}_norm_{_BACKGROUND_ROI_ARRAY}")
+    if reference is not None and version != _SCHEMA_VERSION:
+        raise ValueError("SNRAware QC background ROI magnitude requires archive version 2.")
     normalization = NormalizationQC(
+        background_roi_magnitude=reference,
         **norm,
         **{name: arrays[f"{index}_norm_{name}"] for name in _NORMALIZATION_ARRAYS},
         **{name: arrays.get(f"{index}_norm_{name}") for name in _HOLDOUT_ARRAYS},

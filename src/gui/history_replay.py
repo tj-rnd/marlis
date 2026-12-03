@@ -19,6 +19,7 @@ from mrd_io.workflows.echo_train_mrd import read_echo_train_mrd
 from mrd_io.workflows.pulseq_file_mrd import read_pulseq_file_mrd
 from mrd_io.workflows.rare_mrd import reconstruct_rare_mrd
 from mrd_io.workflows.rabiflops_mrd import analyze_rabiflops_mrd
+from mrd_io.workflows.relaxation_measurement_mrd import read_relaxation_measurement_mrd
 from mrd_io.workflows.relaxometry_mrd import read_relaxometry_mrd
 from mrd_io.workflows.shimming_mrd import read_shimming_mrd
 from mrd_io.workflows.spin_echo_1d_mrd import analyze_spin_echo_1d_mrd, gradient_phantom_lengths_m
@@ -45,12 +46,14 @@ from sequences.spin_echo.spin_echo import analyze_spin_echo
 from sequences.spin_echo_1d.gradient_efficiency_1d import _calibration_profile, _measure_profile
 from snraware.comparison import SnrawareComparison
 from snraware.mrd_storage import read_snraware_stages
+from snraware.processing import background_roi_reference
 from snraware.qc_archive import read_snraware_qc
 
 from .echo_train_workflows import ECHO_TRAIN_INITIAL_SUMMARY, echo_train_views
 from .external_workflows import pulseq_window_series
 from .measurement_workflows import gradient_axis_summaries, gradient_summary_trace, noise_scan_view, projection_view
 from .rapid_figures import rapid_figures
+from .relaxation_measurement_workflows import relaxation_measurement_views
 from .relaxometry_workflows import relaxometry_result_views
 from .spds_afi_workflow import spds_afi_result_views
 from .spds_workflow import spds_result_views
@@ -599,6 +602,11 @@ def _spds_afi(run, base, meta):
     return _offer_threshold(archived, "Magnitude threshold (%)", threshold * 100, refit)
 
 
+def _relaxation_measurement(run, base, _meta):
+    views = relaxation_measurement_views(read_relaxation_measurement_mrd(run))
+    return replace(base, summaries=views, initial_summary=views[0][0])
+
+
 def _relaxometry(run, base, _meta):
     result = read_relaxometry_mrd(run)
     views = relaxometry_result_views(result)
@@ -656,7 +664,40 @@ _ANALYZERS = {
     "pulseq_file": _pulseq_file,
     "t1_map": _relaxometry,
     "t2_map": _relaxometry,
+    "t1_measurement": _relaxation_measurement,
+    "t2_measurement": _relaxation_measurement,
 }
+
+
+def _with_background_roi_previews(run, reports, views):
+    """Supply the raw reference plane for archived QC written before previews."""
+    previews = {}
+    grouped = run.header.measurement_information.sequence_name in ("adc_map", "rapid")
+    for key, entries in reports.items():
+        view = views.get(key)
+        if type(key) is not int or view is None or view.kspace is None:
+            continue
+        for _, report in entries:
+            normalization = report.normalization
+            background = normalization.redeem_background
+            if normalization.background_roi_magnitude is not None or not background or id(report) in previews:
+                continue
+            roi = background.get("roi")
+            if not isinstance(roi, dict) or type(roi.get("slice_index")) is not int:
+                continue
+            try:
+                plane = background_roi_reference(
+                    run, view.image, view.kspace, roi["slice_index"], weighting=key if grouped else None,
+                )
+            except (TypeError, ValueError, ArithmeticError):
+                continue  # The dialog can still show the recorded ROI on its native grid.
+            previews[id(report)] = replace(report, normalization=replace(normalization, background_roi_magnitude=plane))
+    if not previews:
+        return reports
+    return {
+        key: tuple((label, previews.get(id(report), report)) for label, report in entries)
+        for key, entries in reports.items()
+    }
 
 
 def _with_snraware(path: Path, run: MrdRun, result: HistoryResult) -> HistoryResult:
@@ -678,6 +719,7 @@ def _with_snraware(path: Path, run: MrdRun, result: HistoryResult) -> HistoryRes
     views = {view.comparison_key: view for _, _, view in result.volumes if not view.partial}
     if isinstance(result.view, VolumeView) and not result.view.partial:
         views[result.view.comparison_key] = result.view
+    qc = _with_background_roi_previews(run, qc, views)
     comparisons = {}
     for key, images in stored.items():
         if key not in views or "snraware" not in images:

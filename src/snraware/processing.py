@@ -38,6 +38,7 @@ class NormalizationQC:
     fit_at_bound: bool
     warnings: tuple[str, ...]
     redeem_background: dict | None = None
+    background_roi_magnitude: NDArray | None = None
 
 
 @dataclass(frozen=True)
@@ -230,21 +231,54 @@ def _map_prediction_to_qa(model_output, sigma, lattice):
     return restored[np.ix_(*axes)]
 
 
+def _roi_magnitude(plane: NDArray) -> NDArray:
+    with np.errstate(over="ignore", invalid="ignore"):
+        magnitude = np.abs(plane).astype(np.float32)
+    if not np.all(np.isfinite(magnitude)):
+        raise ValueError("SNRAware background ROI magnitude is outside the float32 range.")
+    return magnitude
+
+
+def background_roi_reference(
+    run: MrdRun, image: NDArray, kspace: NDArray, slice_index: int, *, weighting: int | None = None,
+) -> NDArray:
+    """Return one unnormalized REDEEM-order magnitude slice for archived QC."""
+    shape = image.shape
+    if len(shape) != 3 or shape != kspace.shape or not np.iscomplexobj(image):
+        raise ValueError("SNRAware background ROI requires matching native complex image and k-space arrays.")
+    if (not isinstance(slice_index, (int, np.integer)) or isinstance(slice_index, (bool, np.bool_))
+            or not 0 <= slice_index < shape[0]):
+        raise ValueError("SNRAware background ROI slice is outside the image.")
+    _, windows, fov_xyz_mm, averages, mask = _volume_source(
+        run, weighting, shape, allow_completed_weighting=True,
+    )
+    reconstruction = RareReconstruction(kspace=kspace, image=image, repetitions=averages * mask,
+                                        fov_m=tuple(fov_xyz_mm / 1000))
+    _, lattice = _matching_noise_and_lattice(windows, fov_xyz_mm, averages, mask, reconstruction)
+    steps = lattice["step_cycles_per_m_zyx"]
+    # The nominal phase ramp has no effect on magnitude. Align only the FFT signs.
+    indices = [centered_fft_reflection_indices(length) if step > 0 else np.arange(length)
+               for length, step in zip(shape, steps, strict=True)]
+    return _roi_magnitude(image[indices[0][slice_index]][np.ix_(indices[1], indices[2])])
+
+
 def _normalization_qc(redeem, noise, fit, sigma_image, measured_fraction, raw, submitted):
     warnings = [noise.metadata["warning"]]
     if measured_fraction < 1:
         warnings.append("Unmeasured phase lines are zero-filled. The model's noise scaling is exploratory for this sampling mask.")
-    histogram = None
+    histogram = reference = None
     depth, height, width = raw.data.shape
     if min(height, width) >= 16:
         roi = redeem.select_background_roi(raw, depth // 2)
         measured = redeem.background_histograms(submitted, roi, pool_volume=True)
         if measured.status == "available":
             histogram = dict(measured.values)
+            reference = _roi_magnitude(raw.data[roi.slice_index])
     return NormalizationQC(
         abs(fit.readout_images), fit.mean_magnitude, np.asarray(fit.fit["expected_mean_magnitude"]),
         fit.relative_profile, None, None, None, None, sigma_image, measured_fraction,
         len(noise.readouts), fit.fit["parameter_at_search_bound"], tuple(warnings), histogram,
+        background_roi_magnitude=reference,
     )
 
 

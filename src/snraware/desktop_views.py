@@ -2,6 +2,8 @@
 
 import numpy as np
 from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
+from matplotlib.ticker import MaxNLocator
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QLabel, QTabWidget, QVBoxLayout, QWidget,
@@ -20,14 +22,17 @@ class SnrawareQCDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.resize(1020, 680)
         self._reports = reports
-        self._loaded = [-1, -1]
+        tab_labels = ["Normalization", "Denoising"]
+        if any(_recorded_background_roi(report) is not None for _, report in reports):
+            tab_labels.append("Background ROI")
+        self._loaded = [-1] * len(tab_labels)
         self._selection = QComboBox()
         self._selection.setAccessibleName("SNRAware QC acquisition")
         self._selection.addItems([label for label, _ in reports])
         self._selection.setVisible(len(reports) > 1)
         self._tabs = QTabWidget()
         self._panels = []
-        for label in ("Normalization", "Denoising"):
+        for label in tab_labels:
             panel = QWidget()
             detail = QLabel()
             detail.setTextFormat(Qt.TextFormat.PlainText)
@@ -51,7 +56,7 @@ class SnrawareQCDialog(QDialog):
 
     def _display(self):
         tab, selected = self._tabs.currentIndex(), self._selection.currentIndex()
-        if selected < 0 or self._loaded[tab] == selected:
+        if tab < 0 or selected < 0 or self._loaded[tab] == selected:
             return
         _, report = self._reports[selected]
         label, canvas = self._panels[tab]
@@ -60,9 +65,13 @@ class SnrawareQCDialog(QDialog):
         if tab == 0:
             renderer = _redeem_normalization_figure if canonical else _normalization_figure
             detail = renderer(canvas.figure, report.normalization)
-        else:
+            if _recorded_background_roi(report) is not None:
+                detail += "\nOpen Background ROI to see the region used for the histograms."
+        elif tab == 1:
             renderer = _redeem_denoising_figure if canonical else _denoising_figure
             detail = renderer(canvas.figure, report.denoising)
+        else:
+            detail = _background_roi_figure(canvas.figure, report)
         label.setText(detail)
         self._loaded[tab] = selected
         canvas.draw_idle()
@@ -187,6 +196,69 @@ def _redeem_normalization_figure(figure, qc):
     if background is None:
         metrics.append("Background region unavailable")
     return "\n".join((" · ".join(metrics), *qc.warnings))
+
+
+
+def _recorded_background_roi(report):
+    """Return a stored ROI only when it fits the volume used by the report."""
+    background = report.normalization.redeem_background
+    roi = background.get("roi") if isinstance(background, dict) else None
+    if not isinstance(roi, dict):
+        return None
+    index, bounds = roi.get("slice_index"), roi.get("xyxy")
+    if (type(index) is not int or not isinstance(bounds, (list, tuple)) or len(bounds) != 4
+            or any(type(value) is not int for value in bounds)):
+        return None
+    depth = report.denoising.rms.size
+    height, width = report.denoising.residual_middle.shape
+    x0, y0, x1, y1 = bounds
+    if 0 <= index < depth and 0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height:
+        return index, (x0, y0, x1, y1)
+    return None
+
+
+def _background_roi_figure(figure, report):
+    roi = _recorded_background_roi(report)
+    if roi is None:
+        return "Background ROI unavailable for this volume."
+
+    index, (x0, y0, x1, y1) = roi
+    background = report.normalization.redeem_background
+    magnitude = report.normalization.background_roi_magnitude
+    shape = report.denoising.residual_middle.shape
+    depth = report.denoising.rms.size
+    height, width = shape
+    axis = figure.subplots()
+    if (isinstance(magnitude, np.ndarray) and magnitude.shape == shape and magnitude.dtype.kind in "fiu"
+            and np.all(np.isfinite(magnitude)) and np.all(magnitude >= 0)):
+        axis.imshow(magnitude, cmap="gray", origin="lower", interpolation="nearest")
+        title = "Raw magnitude"
+        missing = None
+    else:
+        title = "Recorded background region"
+        axis.grid(alpha=0.25)
+        missing = "Raw slice unavailable in this QC report."
+    axis.add_patch(Rectangle(
+        (x0 - 0.5, y0 - 0.5), x1 - x0, y1 - y0, fill=False, edgecolor="tab:orange", linewidth=2,
+    ))
+    axis.set(
+        title=f"{title} · REDEEM slice {index + 1} of {depth}",
+        xlabel="Readout index (x)", ylabel="Phase-encode index (y)",
+        xlim=(-0.5, width - 0.5), ylim=(-0.5, height - 0.5), aspect="equal",
+    )
+
+    axis.xaxis.set_major_locator(MaxNLocator(integer=True))
+    axis.yaxis.set_major_locator(MaxNLocator(integer=True))
+
+    details = [f"x {x0}–{x1 - 1}", f"y {y0}–{y1 - 1}"]
+    if background["roi"].get("origin") == "automatic_candidate":
+        details.append("Automatic background candidate")
+    if background.get("scope") == "whole_volume":
+        details.append(f"Same rectangle pooled across all {depth} slices")
+    voxels = background.get("n_voxels")
+    if type(voxels) is int and voxels > 0:
+        details.append(f"{voxels:,} voxels")
+    return "\n".join(line for line in (" · ".join(details), missing) if line)
 
 
 _REDEEM_CORRELATION_SERIES = (

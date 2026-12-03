@@ -23,6 +23,8 @@ from sequences.rare.rare import build_rare
 from sequences.rare.rare_echo_train import build_rare_echo_train
 from sequences.relaxometry.mese import build_mese
 from sequences.relaxometry.t1_map import DEFAULT_INVERSION_TIMES_S, DEFAULT_T1_TR_S
+from sequences.relaxometry.t1_measurement import plan_t1_measurement
+from sequences.relaxometry.t2_measurement import build_t2_measurement
 from sequences.spds.spds import build_spds
 from sequences.spds.spds_afi import build_spds_afi
 from sequences.spgr.spgr import build_spgr
@@ -42,6 +44,9 @@ from .external_workflows import external_scan_count, run_external_file
 from .mapping_preview import preview_spds, preview_spgr
 from .measurement_preview import preview_measurement
 from .rapid_workflow import run_rapid
+from .relaxation_measurement_workflows import (
+    preview_t1_measurement, preview_t2_measurement, run_relaxation_measurement, t1_measurement_duration,
+)
 from .relaxometry_workflows import (
     preview_t1_map, preview_t2_map, run_t1_map, run_t2_map, t1_acquisition_count, t1_duration, t2_duration,
 )
@@ -87,7 +92,8 @@ _UNITS = {
     "known_length_m": ("Phantom length (cm, XYZ)", 1e-2),
     "echo_spacing": ("Echo spacing (ms)", 1e-3),
     "inversion_time": ("Inversion time (ms)", 1e-3),
-    "inversion_times_s": ("Inversion times (ms, comma-separated)", 1e-3),
+    "inversion_times_s": ("Inversion times (ms)", 1e-3),
+    "recovery_delay_s": ("Recovery delay (ms)", 1e-3),
     "inversion_spoiler_flattop": ("Inversion spoiler flat-top (ms)", 1e-3),
     "grad_ramp_time": ("Gradient ramp time (µs)", 1e-6),
     "gradient_delay": ("Gradient delay (µs)", 1e-6),
@@ -332,7 +338,7 @@ WORKFLOWS = (
              preview=preview_rapid),
     Workflow("T₁ Map", "Relaxometry",
              (_field("inversion_times_s", DEFAULT_INVERSION_TIMES_S),
-              _field("inversion_spoiler_flattop", 10e-3)) + _cartesian_fields(
+              replace(_field("inversion_spoiler_flattop", 10e-3), label="Spoiler flat-top (ms)")) + _cartesian_fields(
                   build_rare, "flip_ref_deg", omit=("inversion_time", "inversion_spoiler_flattop"),
                   overrides={"tr": DEFAULT_T1_TR_S, "n_readout": 96, "n_ph1": 64, "etl": 8},
               ), t1_duration, run_t1_map, _sampling, indexed_results=True,
@@ -342,6 +348,18 @@ WORKFLOWS = (
                    for field in _cartesian_fields(build_mese)),
              t2_duration, run_t2_map, _sampling, indexed_results=True, acquisition_count=lambda values: 1,
              preset_id="t2_map", preview=preview_t2_map),
+    Workflow("T₁ Measurement", "Relaxometry",
+             _fields(plan_t1_measurement) + (Parameter("center_samples", "Samples in centre mean", minimum=1,
+                                                       integer=True, default=5),),
+             t1_measurement_duration, partial(run_relaxation_measurement, name="t1_measurement"), _sampling,
+             preset_id="t1_measurement", preview=preview_t1_measurement),
+    Workflow("T₂ Measurement", "Relaxometry",
+             _echo_train_fields(build_t2_measurement) + (
+                 Parameter("first_echo", "First fit echo", minimum=1, integer=True, default=1),
+                 Parameter("last_echo", "Last fit echo", minimum=1, integer=True, kind="optional"),
+             ),
+             echo_train_duration, partial(run_relaxation_measurement, name="t2_measurement"), _sampling,
+             preset_id="t2_measurement", preview=preview_t2_measurement),
     Workflow("SPDS B₀ map", "Maps",
              tuple(replace(field, label="FOV X, Y, Z (cm)") if field.key == "fov_m" else field
                    for field in _fields(build_spds)) + (
@@ -351,7 +369,6 @@ WORKFLOWS = (
     Workflow("SPDS B₁ map", "Maps",
              tuple(replace(field, label="FOV X, Y, Z (cm)") if field.key == "fov_m"
                    else replace(field, label="Dummy pairs") if field.key == "n_dummies"
-                   else replace(field, label="Spoiler cycles (per axis over 22 cm)") if field.key == "spoiler_cycles"
                    else field for field in _fields(build_spds_afi)) + (
                  Parameter("threshold_fraction", "Magnitude threshold (%)", scale=.01, default=.10, minimum=0),
              ), spds_afi_duration, run_spds_afi, spds_sampling, requires_spectrum_sign=True,
