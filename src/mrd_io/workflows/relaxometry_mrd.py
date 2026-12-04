@@ -13,7 +13,6 @@ from numpy.typing import NDArray
 from acquisition_run import run_acquisition
 from control_system.interface import AdcWindow, Controller
 from mrd_io import MrdRun, MrdWriter, effective_dwell_s, read_mrd
-from mrd_io.map_revisions import is_map_revision
 from sequences.rare.rare import reconstruct_rare
 from sequences.relaxometry.mese import MesePlan, fit_t2_map
 from sequences.relaxometry.t1_map import fit_t1_map, t1_series_times
@@ -333,7 +332,7 @@ def read_relaxometry_mrd(path_or_run: str | Path | MrdRun) -> RelaxometryResult:
     images = []
     map_s = None
     noise_sigma_mv = None
-    original = (image for image in run.images if not is_map_revision(image))
+    original = (image for image in run.images if _image_metadata(image, _IMAGE_KIND) in ("source", "map"))
     for index, image in enumerate(original):
         is_map = index == len(times_s)
         if (index > len(times_s) or image.head.image_index != index

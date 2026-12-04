@@ -101,7 +101,7 @@ def _layout(header: mrd.Header, effective_dwell: float | None) -> _Layout:
         readout, ph1, ph2 = geometry["fov_m"]
         fov = (readout * geometry["requested_dwell_s"] / effective_dwell, ph1, ph2)
         if name not in _DIFFUSION_MAPS:
-            return _Layout(shape, geometry["axes"], fov, "s", ("map",), ("raw",))
+            return _Layout(shape, geometry["axes"], fov, "s", ("map",), _STAGES)
         keys = tuple(f"adc-{index}" for index in range(1, 13)) if name == "rapid" else ("adc",)
         return _Layout(shape, geometry["axes"], fov, "mm2/s", keys, _STAGES)
     except (StopIteration, KeyError, TypeError, ValueError, ArithmeticError) as error:

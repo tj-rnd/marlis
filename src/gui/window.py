@@ -25,7 +25,7 @@ from mrd_io.session import WorkflowInputs, record_mrd_session, workflow_inputs a
 from run_settings import RunSettings, repository_path_text, resolve_repository_path
 from scanner.system_settings import DEFAULT_SCANNER_PROFILE, ScannerSettings, load_scanner_settings
 from snraware import MIN_READOUT_SAMPLES
-from snraware.desktop_worker import AdcSnrawareStream, SnrawareWorker
+from snraware.desktop_worker import AdcSnrawareStream, SnrawareWorker, T1SnrawareStream
 from snraware.resources import DEFAULT_RESOURCE_LABEL, available_snraware_resources
 
 from .catalog import EXTERNAL_FILE, EXTERNAL_FOLDER, PRESET_WORKFLOWS, WORKFLOWS
@@ -49,6 +49,8 @@ _DATA_FOLDER_PREFERENCE = "output/data-folder"
 _SNRAWARE_RESOURCE_PREFERENCE = "compute/snraware-tool"
 _PROJECT_DIRECTORY = PRESETS_DIRECTORY.parent
 _DEFAULT_DATA_DIRECTORY = _PROJECT_DIRECTORY / "data"
+_IMAGE_PLAN_STATUS = {"spds": "Preparing SPDS plan…", "t1_map": "Preparing T₁ plan…"}
+_LiveSnrawareStream = AdcSnrawareStream | T1SnrawareStream
 
 
 @dataclass(frozen=True)
@@ -112,7 +114,7 @@ class RunWorker(QThread):
             count = self.workflow.acquisition_count
             run_timing = RunTiming(
                 self.timing.emit, count(self.values) if count else 1,
-                report_acquisition=self.acquisition_timing.emit if self.workflow.preset_id == "spds" else None,
+                report_acquisition=self.acquisition_timing.emit if self.workflow.preset_id in _IMAGE_PLAN_STATUS else None,
             )
             controller_for_offsets = None
             if self.workflow.adjusts_shims:
@@ -173,9 +175,9 @@ class MainWindow(QMainWindow, ResultPlots):
         self._active_mrd = None
         self._displayed_mrd = None
         self._snraware_selection = {}
-        self._snraware_jobs: deque[tuple[Path, AdcSnrawareStream | None, str | None]] = deque()
+        self._snraware_jobs: deque[tuple[Path, _LiveSnrawareStream | None, str | None]] = deque()
         self._snraware_worker: SnrawareWorker | None = None
-        self._active_adc_snraware: AdcSnrawareStream | None = None
+        self._active_snraware_stream: _LiveSnrawareStream | None = None
         self._closing_snraware = False
         self._interrupted_runs: list[InterruptedRun] = []
         self._accepted_run = None
@@ -279,7 +281,7 @@ class MainWindow(QMainWindow, ResultPlots):
         self.nominal_b_label = QLabel()
         self.elapsed_label = QLabel("Elapsed: —")
         self.preparation_label = QLabel()
-        self.preparation_label.setToolTip("Controller preparation time. SPDS shows each image separately.")
+        self.preparation_label.setToolTip("Controller preparation time. SPDS B₀ and T₁ Map show per-image timing.")
         self.preparation_label.hide()
         self.status_label = QLabel("Ready")
         self.result_label = QLabel()
@@ -1254,8 +1256,8 @@ class MainWindow(QMainWindow, ResultPlots):
         self._active_mrd = None
         self._clear_result(job.workflow)
         self._set_progress(None)
-        per_image = job.workflow.preset_id == "spds"
-        self.status_label.setText("Preparing SPDS plan…" if per_image else "Preparing…")
+        plan_status = _IMAGE_PLAN_STATUS.get(job.workflow.preset_id)
+        self.status_label.setText(plan_status or "Preparing…")
         self._started = monotonic()
         self._update_elapsed()
         self._timer.start()
@@ -1269,7 +1271,7 @@ class MainWindow(QMainWindow, ResultPlots):
         self._worker.mrd_opened.connect(self._mrd_opened, Qt.ConnectionType.QueuedConnection)
         self._worker.received_window.connect(self._remember_parameters, Qt.ConnectionType.SingleShotConnection)
         self._worker.timing.connect(self._update_timing)
-        if per_image:
+        if plan_status:
             self._worker.acquisition_timing.connect(self._update_acquisition_timing)
         else:
             self._worker.preparation_timing.connect(self._update_preparation)
@@ -1305,14 +1307,18 @@ class MainWindow(QMainWindow, ResultPlots):
     def _update_progress(self, progress: Progress):
         if self._worker is not None and self._worker.control.requested:
             return
-        if (progress.adc_weighting is not None and self._active_job is not None
+        ready_volume = progress.adc_weighting if progress.t1_weighting is None else progress.t1_weighting
+        if (ready_volume is not None and self._active_job is not None
                 and self._active_job.snraware and self._active_mrd is not None):
-            index, total, image = progress.adc_weighting
-            stream = self._active_adc_snraware or AdcSnrawareStream(total)
-            stream.add(index, image)
-            if self._active_adc_snraware is None:
-                self._active_adc_snraware = stream
+            index, total, image = ready_volume
+            stream = self._active_snraware_stream
+            if stream is None:
+                stream = AdcSnrawareStream(total) if progress.t1_weighting is None else T1SnrawareStream(total)
+                stream.add(index, image)
+                self._active_snraware_stream = stream
                 self._queue_snraware(self._active_mrd, stream, resource=self._active_job.snraware_resource)
+            else:
+                stream.add(index, image)
         self.status_label.setToolTip(progress.detail)
         if progress.total:
             self._set_progress(min(99, 100 * progress.completed // progress.total))
@@ -1465,9 +1471,9 @@ class MainWindow(QMainWindow, ResultPlots):
         self.connect_board.setEnabled(True)
         self.history.set_running(None)
         interrupted = not self._active_success or worker.control.requested
-        adc_stream, self._active_adc_snraware = self._active_adc_snraware, None
-        if adc_stream is not None:
-            adc_stream.finish(not interrupted)
+        stream, self._active_snraware_stream = self._active_snraware_stream, None
+        if stream is not None:
+            stream.finish(not interrupted)
         if interrupted:
             stopped = worker.control.requested and worker.control.stop_error is None
             status = "Stopped" if stopped else "Failed"
@@ -1476,7 +1482,7 @@ class MainWindow(QMainWindow, ResultPlots):
                 if self._active_success else "The run ended without a result."
             )
             self._interrupted_runs.append(InterruptedRun(job, status, detail, self._active_mrd))
-        elif adc_stream is None and job.snraware and self._active_mrd is not None:
+        elif stream is None and job.snraware and self._active_mrd is not None:
             self._queue_snraware(self._active_mrd, resource=job.snraware_resource)
         if self._queued_jobs:
             if interrupted:
@@ -1491,17 +1497,18 @@ class MainWindow(QMainWindow, ResultPlots):
         if self._queued_jobs and self._queue_hold is None:
             QTimer.singleShot(0, self, self._advance_queue)
 
-    def _queue_snraware(self, path: Path, adc_stream: AdcSnrawareStream | None = None,
+    def _queue_snraware(self, path: Path, stream: _LiveSnrawareStream | None = None,
                         *, resource: str | None = None):
-        self._snraware_jobs.append((path, adc_stream, resource))
+        self._snraware_jobs.append((path, stream, resource))
         self._update_snraware_status(path, "SNRAware queued…")
         self._advance_snraware()
 
     def _advance_snraware(self):
         if self._snraware_worker is not None or not self._snraware_jobs:
             return
-        path, adc_stream, resource = self._snraware_jobs.popleft()
-        worker = SnrawareWorker(path, self, adc_stream=adc_stream, resource=resource)
+        path, stream, resource = self._snraware_jobs.popleft()
+        options = {"t1_stream": stream} if isinstance(stream, T1SnrawareStream) else {"adc_stream": stream}
+        worker = SnrawareWorker(path, self, resource=resource, **options)
         self._snraware_worker = worker
         worker.status.connect(self._update_snraware_status)
         worker.comparison.connect(self._add_snraware_comparison)
@@ -1544,28 +1551,46 @@ class MainWindow(QMainWindow, ResultPlots):
         self._acquisition_timing = timing
         if (self._worker is not None and not self._worker.control.requested
                 and not self._active_success and not self._active_failure and timing.phase != "ended"):
-            label = f"Image {'AB'[timing.index]}"
+            if self._result_workflow.preset_id == "t1_map":
+                ti_ms = self._active_job.values["inversion_times_s"][timing.index] * 1000
+                label = f"image {timing.index + 1} of {timing.total} · TI = {ti_ms:.7g} ms"
+                map_suffix = " and fitting T₁ map" if timing.index + 1 == timing.total else ""
+            else:
+                label = f"Image {'AB'[timing.index]}"
+                map_suffix = " and field map" if timing.index == 1 else ""
             messages = {
                 "preparing": f"Preparing {label}…",
                 "starting": f"Starting {label}…",
                 "running": f"Running {label}…",
-                "processing": f"Reconstructing {label}{' and field map' if timing.index == 1 else ''}…",
+                "processing": f"Reconstructing {label}{map_suffix}…",
             }
             self.status_label.setText(messages[timing.phase])
         self._update_elapsed()
 
-    def _update_spds_elapsed(self, timing: AcquisitionTiming, now: float, stopping: bool):
+    def _update_image_elapsed(self, timing: AcquisitionTiming, now: float, stopping: bool):
+        t1_map = self._result_workflow.preset_id == "t1_map"
         if timing.started_at is not None:
             text = f"Elapsed: {_format_run_time(max(0.0, now - timing.started_at))}"
             if timing.expected_end is not None and not stopping:
                 remaining = max(0.0, timing.expected_end - now)
                 text += f"  ·  Remaining: {_format_run_time(remaining)}"
+        elif t1_map:
+            if timing.phase == "ended" and timing.elapsed_s:
+                text = f"Total acquisition: {_format_run_time(sum(timing.elapsed_s))}"
+            elif timing.elapsed_s:
+                text = f"Image {len(timing.elapsed_s)} of {timing.total}: {_format_run_time(timing.elapsed_s[-1])}"
+            else:
+                text = "Elapsed: —"
         else:
             text = "  ·  ".join(f"Image {letter}: {_format_run_time(seconds)}"
                                 for letter, seconds in zip("AB", timing.elapsed_s)) or "Elapsed: —"
         self.elapsed_label.setText(text)
-        preparation = "  ·  ".join(f"{letter}: {_format_run_time(seconds)}"
-                                   for letter, seconds in zip("AB", timing.preparation_s))
+        if t1_map:
+            preparation = (f"image {len(timing.preparation_s)} of {timing.total}: "
+                           f"{_format_run_time(timing.preparation_s[-1])}") if timing.preparation_s else ""
+        else:
+            preparation = "  ·  ".join(f"{letter}: {_format_run_time(seconds)}"
+                                       for letter, seconds in zip("AB", timing.preparation_s))
         self.preparation_label.setText(f"Preparation {preparation}" if preparation else "")
         self.preparation_label.setVisible(bool(preparation))
 
@@ -1573,7 +1598,7 @@ class MainWindow(QMainWindow, ResultPlots):
         now = monotonic()
         stopping = self._worker is not None and self._worker.control.requested
         if self._acquisition_timing is not None:
-            self._update_spds_elapsed(self._acquisition_timing, now, stopping)
+            self._update_image_elapsed(self._acquisition_timing, now, stopping)
         else:
             timing = self._timing
             elapsed_s = timing.elapsed_s(now) if timing is not None else None

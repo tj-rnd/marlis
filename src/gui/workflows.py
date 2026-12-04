@@ -258,9 +258,18 @@ class VolumeView:
         if comparison is None or kspace or phase or self.partial:
             return view
 
+        if self.field_map_levels is not None:
+            low, high = image.levels
+            high = max(high, comparison.map_peak * self.field_map_scale)
+            ticks = tuple(map(float, np.linspace(low, high, 5)))
+            image = replace(image, levels=(low, high), colorbar_ticks=ticks)
+
         def project(volume):
             if self.adc_map:
                 values = volume[index] * 1000
+                levels = image.levels
+            elif self.field_map_levels is not None:
+                values = interpolate_field_slice(volume, index, factor) * self.field_map_scale
                 levels = image.levels
             else:
                 values = np.abs(volume[index])
@@ -284,6 +293,7 @@ class Progress:
     acquisition_group: str | None = None
     window_series: WindowSeries | None = None
     adc_weighting: tuple[int, int, AdcImage] | None = None
+    t1_weighting: tuple[int, int, NDArray] | None = None
 
 
 @dataclass(frozen=True)

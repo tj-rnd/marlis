@@ -3,36 +3,44 @@
 from collections.abc import Iterator
 from queue import Empty, Queue
 from threading import Event
+from typing import Generic, TypeVar
 
 import numpy as np
+from numpy.typing import NDArray
 from PySide6.QtCore import QThread, Signal
 
 from mrd_io import read_mrd
 from mrd_io.workflows.adc_mrd import AdcImage, read_dwi_series_mrd
 from mrd_io.workflows.dwi_mrd import reconstruct_dwi_mrd
 from mrd_io.workflows.rare_mrd import reconstruct_rare_mrd
+from mrd_io.workflows.relaxometry_mrd import read_relaxometry_mrd
 from sequences.dwi.adc import fit_adc_map
 from sequences.dwi.rapid import analyze_rapid, direction_label
+from sequences.relaxometry.mese import fit_t2_map
+from sequences.relaxometry.t1_map import fit_t1_map
 
 from .comparison import SnrawareComparison
 from .mrd_storage import write_snraware_mrd
-from .processing import process_volume
+from .processing import process_volume, reconstruct_relaxometry_source
 from .qc_archive import write_snraware_qc
 from .resources import REDEEM_VERSION, resolve_resource
 
 
-class AdcSnrawareStream:
-    """Send completed ADC Map volumes and the terminal acquisition state to one worker."""
+_Volume = TypeVar("_Volume")
+
+
+class _SnrawareVolumeStream(Generic[_Volume]):
+    """Send completed volumes and the terminal acquisition state to one worker."""
 
     def __init__(self, total: int):
         self.total = total
         self._next_index = 0
         self._finished = False
-        self._updates: Queue[tuple[int, AdcImage] | bool] = Queue()
+        self._updates: Queue[tuple[int, _Volume] | bool] = Queue()
 
-    def add(self, index: int, image: AdcImage) -> None:
+    def add(self, index: int, image: _Volume) -> None:
         if self._finished or index != self._next_index or index >= self.total:
-            raise ValueError("SNRAware ADC volumes must arrive once, in acquisition order.")
+            raise ValueError("SNRAware volumes must arrive once, in acquisition order.")
         self._next_index += 1
         self._updates.put((index, image))
 
@@ -41,7 +49,7 @@ class AdcSnrawareStream:
             self._finished = True
             self._updates.put(successful)
 
-    def updates(self, cancel: Event) -> Iterator[tuple[int, AdcImage] | bool]:
+    def updates(self, cancel: Event) -> Iterator[tuple[int, _Volume] | bool]:
         while not cancel.is_set():
             try:
                 update = self._updates.get(timeout=0.1)
@@ -54,16 +62,28 @@ class AdcSnrawareStream:
                 return
 
 
+class AdcSnrawareStream(_SnrawareVolumeStream[AdcImage]):
+    """Queue complete ADC Map weightings."""
+
+
+class T1SnrawareStream(_SnrawareVolumeStream[NDArray]):
+    """Queue the archived native complex image for each completed inversion time."""
+
+
 class SnrawareWorker(QThread):
     status = Signal(object, str)
     comparison = Signal(object, object, object)
 
     def __init__(self, path, parent=None, *, adc_stream: AdcSnrawareStream | None = None,
-                 resource: str | None = None):
+                 t1_stream: T1SnrawareStream | None = None, resource: str | None = None):
         super().__init__(parent)
+        if adc_stream is not None and t1_stream is not None:
+            raise ValueError("A SNRAware worker accepts only one acquisition stream.")
         self.path = path
         self.cancel = Event()
         self.adc_stream = adc_stream
+        self.t1_stream = t1_stream
+        self._t1_ready_to_save = False
         self.resource_key = resource
         self.resource = None
         self._products: dict[int | str, SnrawareComparison] = {}
@@ -72,16 +92,18 @@ class SnrawareWorker(QThread):
     def run(self):
         message = "SNRAware complete."
         try:
-            if self.adc_stream is None:
-                self._process()
-            else:
+            if self.t1_stream is not None:
+                message = self._process_t1_stream(self.t1_stream)
+            elif self.adc_stream is not None:
                 message = self._process_adc_stream(self.adc_stream)
+            else:
+                self._process()
         except Exception as error:
             reason = str(error) or type(error).__name__
             message = f"SNRAware unavailable: {reason}"
         if self.cancel.is_set():
             message = "SNRAware cancelled."
-        if self._products:
+        if self._products and (self.t1_stream is None or self._t1_ready_to_save):
             message = self._save_products(message)
         self.status.emit(self.path, message)
 
@@ -187,6 +209,100 @@ class SnrawareWorker(QThread):
         self._fit_adc(b_values, results)
         return "SNRAware complete."
 
+    def _process_t1_stream(self, stream: T1SnrawareStream) -> str:
+        predictions, failures = {}, []
+        successful = False
+        self.status.emit(self.path, "SNRAware · waiting for a completed TI…")
+        for update in stream.updates(self.cancel):
+            if isinstance(update, bool):
+                successful = update
+                break
+            index, image = update
+            volume = f"image {index + 1} of {stream.total}"
+            self.status.emit(self.path, f"SNRAware · processing {volume}…")
+            try:
+                run = read_mrd(self.path)
+                archived = read_relaxometry_mrd(run)
+                if (archived.sequence_name != "t1_map" or len(archived.times_s) != stream.total
+                        or index >= len(archived.images) or not np.array_equal(image, archived.images[index])):
+                    raise ValueError("The displayed T1 image does not match an archived TI source.")
+                label = f"TI = {archived.times_s[index] * 1000:.7g} ms"
+                raw = reconstruct_relaxometry_source(run, image, index, allow_completed_weighting=True)
+                predictions[index] = self._predict(
+                    run, raw, index, label, weighting=index, allow_completed_weighting=True,
+                )
+            except Exception as error:
+                if self.cancel.is_set():
+                    return "SNRAware cancelled."
+                failure = f"{volume}: {str(error) or type(error).__name__}"
+                failures.append(failure)
+                self.status.emit(self.path, f"SNRAware unavailable for {failure}")
+                continue
+            remaining = "the next TI" if index + 1 < stream.total else "the acquisition to finish"
+            self.status.emit(self.path, f"SNRAware · {volume} ready. Waiting for {remaining}…")
+
+        if self.cancel.is_set():
+            return "SNRAware cancelled."
+        if not successful:
+            return "SNRAware · acquisition interrupted. Completed comparisons remain available in this session."
+
+        run = read_mrd(self.path)
+        result = read_relaxometry_mrd(run)
+        info = run.header.measurement_information
+        if (result.sequence_name != "t1_map" or result.status != "completed" or len(result.images) != stream.total
+                or self._measurement_id not in ("", info.measurement_id)
+                or any(not np.array_equal(item.raw, result.images[index]) for index, item in predictions.items())):
+            raise ValueError("The final T1 MRD does not match the processed source volumes.")
+        self._t1_ready_to_save = True
+        if failures:
+            return f"SNRAware unavailable for {failures[0]}"
+        if len(predictions) != stream.total:
+            raise ValueError("SNRAware did not receive all T1 Map volumes.")
+        self._fit_relaxometry_map(result, tuple(predictions[index] for index in range(stream.total)))
+        return "SNRAware complete."
+
+    def _process_relaxometry(self, run, sequence):
+        result = read_relaxometry_mrd(run)
+        is_t1 = sequence == "t1_map"
+        time_name = "TI" if is_t1 else "TE"
+        predictions = []
+        failures = []
+        for index, (image, time_s) in enumerate(zip(result.images, result.times_s, strict=True)):
+            if self.cancel.is_set():
+                return
+            label = f"{time_name} = {time_s * 1000:.7g} ms"
+            self.status.emit(self.path, f"SNRAware · processing {label}…")
+            try:
+                raw = reconstruct_relaxometry_source(run, image, index)
+                predictions.append(self._predict(run, raw, index, label, weighting=index))
+            except Exception as error:
+                if self.cancel.is_set():
+                    return
+                reason = str(error) or type(error).__name__
+                failures.append(f"{label}: {reason}")
+                self.status.emit(self.path, f"SNRAware unavailable for {failures[-1]}")
+
+        if failures:
+            raise RuntimeError(failures[0])
+        if not self.cancel.is_set():
+            self._fit_relaxometry_map(result, predictions)
+
+    def _fit_relaxometry_map(self, result, predictions):
+        sequence = result.sequence_name
+        is_t1 = sequence == "t1_map"
+        map_name = "T₁" if is_t1 else "T₂"
+        self.status.emit(self.path, f"SNRAware · fitting {map_name} map…")
+        fit = fit_t1_map if is_t1 else fit_t2_map
+        # Apply the same measured acquisition cutoff in both processed stages.
+        options = {} if is_t1 else {"noise_sigma": result.noise_sigma_mv}
+        corrected = tuple(item.q_corrected for item in predictions)
+        q_map = None
+        if all(volume is not None for volume in corrected):
+            q_map = fit(corrected, result.times_s, **options)
+        denoised = fit(tuple(item.image for item in predictions), result.times_s, **options)
+        reports = tuple(report for item in predictions for report in item.qc)
+        self._publish(sequence, SnrawareComparison(denoised, reports, raw=result.map_s, q_corrected=q_map))
+
     def _process(self):
         self.status.emit(self.path, "SNRAware · preparing image data…")
         run = read_mrd(self.path)
@@ -199,6 +315,9 @@ class SnrawareWorker(QThread):
             if not self.cancel.is_set():
                 self.status.emit(self.path, "SNRAware · processing image…")
                 self._predict(run, reconstruction, 0, sequence.upper())
+            return
+        if sequence in ("t1_map", "t2_map"):
+            self._process_relaxometry(run, sequence)
             return
         if sequence not in ("adc_map", "rapid"):
             raise ValueError(f"SNRAware does not support {sequence}.")

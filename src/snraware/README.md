@@ -1,6 +1,6 @@
 # SNRAware with REDEEM CORE dev40
 
-MaRLIS runs SNRAware after eligible 3D RARE, DWI, ADC Map and RAPID
+MaRLIS runs SNRAware for eligible 3D RARE, DWI, ADC Map, RAPID, T1 Map and T2 Map
 acquisitions. Its Windows and Ubuntu installers install REDEEM CORE
 0.1.0.dev40 into the MaRLIS Python environment. The
 [bundled wheel](vendor/README.md) is shipped with the MaRLIS checkout.
@@ -21,7 +21,7 @@ REDEEM CORE calculates the matched-noise normalization and QC. SNRAware
 receives a complex normalized volume in REDEEM's geometry. The returned
 array and the Q-corrected input are mapped to the native MaRLIS axes.
 The comparison and MRD include **Raw**, **Q-corrected**, and
-**SNRAware**. ADC comparisons fit and store a map for each stage.
+**SNRAware**. ADC and relaxometry comparisons fit and store a map for each stage.
 MaRLIS stores REDEEM QC separately under `qc_snraware`.
 
 The default local run cache is `%LOCALAPPDATA%/QA/snraware/redeem-dev40`

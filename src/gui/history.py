@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
+from math import floor
 from pathlib import Path
 import re
 from threading import Event
@@ -19,6 +20,7 @@ from scanner.system_settings import ScannerSettings, load_scanner_settings
 from .history_replay import load_history, save_history_map
 from .profile_view import format_calibration_review, show_scanner_parameters
 from .profile_writeback import save_calibration
+from .relaxometry_voxel import AdcVoxelSeries, RelaxometryVoxelDialog, VoxelFitSeries
 from .result_navigation import DEFAULT_FIELD_PADDING, ResultNavigation
 from .result_plots import ResultPlots
 from .workflows import VolumeView
@@ -283,6 +285,8 @@ class _HistoryViewer(QDialog, ResultPlots):
         self._snraware_comparisons = {}
         self._charts = []
         self._image_colorbar = None
+        self._voxel_dialog = None
+        self._voxel_series: dict[str, VoxelFitSeries | AdcVoxelSeries] = {}
         self.plots = QVBoxLayout()
         self.navigation = ResultNavigation()
         self.navigation.view_changed.connect(self._render)
@@ -290,9 +294,11 @@ class _HistoryViewer(QDialog, ResultPlots):
         self.snraware_status = QLabel()
         self.snraware_status.hide()
         self.detail = QLabel()
+        self.voxel_hint = QLabel()
         self.review = QLabel()
         self.threshold_status = QLabel()
-        for label in (self.status, self.detail, self.review, self.snraware_status, self.threshold_status):
+        for label in (self.status, self.detail, self.voxel_hint, self.review, self.snraware_status,
+                      self.threshold_status):
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True)
         self.calibration = QComboBox()
@@ -355,6 +361,7 @@ class _HistoryViewer(QDialog, ResultPlots):
         layout.addLayout(toolbar)
         layout.addWidget(self.threshold_controls)
         layout.addWidget(self.navigation)
+        layout.addWidget(self.voxel_hint)
         layout.addLayout(self.plots, 1)
         layout.addWidget(self.detail)
         layout.addWidget(self.snraware_status)
@@ -381,11 +388,15 @@ class _HistoryViewer(QDialog, ResultPlots):
         self._show_snraware()
 
     def _show_snraware(self):
+        self._voxel_series.clear()
         if self._result is not None:
-            comparisons = self._snraware_comparisons
-            if self._threshold_preview is not None or self._result.map_version:
-                comparisons = {key: value for key, value in comparisons.items() if isinstance(key, int)}
-            self.navigation.show_snraware(self._result.snraware | comparisons)
+            self.navigation.show_snraware(self._active_snraware())
+
+    def _active_snraware(self):
+        comparisons = self._snraware_comparisons
+        if self._threshold_preview is not None or self._result.map_version:
+            comparisons = {key: value for key, value in comparisons.items() if isinstance(key, int)}
+        return self._result.snraware | comparisons
 
     def open_path(self, path):
         if self.path != path:
@@ -574,13 +585,18 @@ class _HistoryViewer(QDialog, ResultPlots):
             self._display(original)
         self._update_threshold_controls()
 
-    def _reset_result(self, *, padding_factor=DEFAULT_FIELD_PADDING):
+    def _reset_result(self, *, padding_factor=DEFAULT_FIELD_PADDING, preserve_relaxometry_color_scale=False):
         self._result = None
         self._snapshot = None
         self._changes = {}
-        self.navigation.clear(padding_factor=padding_factor)
+        self.navigation.clear(padding_factor=padding_factor,
+                              preserve_relaxometry_color_scale=preserve_relaxometry_color_scale)
         self._reset_charts()
         self.detail.clear()
+        self.voxel_hint.hide()
+        self._voxel_series.clear()
+        if self._voxel_dialog is not None:
+            self._voxel_dialog.hide()
         self.review.clear()
         self.calibration.clear()
         self.calibration.hide()
@@ -613,7 +629,7 @@ class _HistoryViewer(QDialog, ResultPlots):
         slice_count = self.navigation.index.maximum()
         interpolation_factor = self.navigation.interpolation_factor.value()
         padding_factor = self.navigation.padding_factor.value()
-        self._reset_result(padding_factor=padding_factor)
+        self._reset_result(padding_factor=padding_factor, preserve_relaxometry_color_scale=True)
         self._result = result
         self._show_status()
         with QSignalBlocker(self.navigation):
@@ -668,8 +684,104 @@ class _HistoryViewer(QDialog, ResultPlots):
             self._render_image(view.image)
         else:
             self._render_curves(view.curves)
+        self._configure_voxel_inspector()
         detail = "\n".join(text for text in (view.detail, self._result.detail if self._result else "") if text)
         self.detail.setText(detail)
+
+    def _selected_inspectable_map(self):
+        result = self._result
+        selected = self.navigation.mode.currentIndex()
+        if result is None or result.map_threshold is None or not 0 <= selected < len(result.volumes):
+            return None
+        _, _, volume = result.volumes[selected]
+        if result.relaxometry is not None and volume.comparison_key == result.sequence_name:
+            return volume
+        if result.adc_source is not None and volume.adc_map and volume.comparison_key == "adc":
+            return volume
+        return None
+
+    def _configure_voxel_inspector(self):
+        if self._selected_inspectable_map() is None:
+            self.voxel_hint.hide()
+            if self._voxel_dialog is not None:
+                self._voxel_dialog.hide()
+            return
+        self.voxel_hint.setText("Click a map voxel to inspect its signal and fit.")
+        self.voxel_hint.show()
+        for chart, item, _ in self._charts:
+            if not chart.property("mapVoxelPicker"):
+                chart.scene().sigMouseClicked.connect(
+                    lambda event, chart=chart, item=item: self._inspect_map_voxel(chart, item, event)
+                )
+                chart.setProperty("mapVoxelPicker", True)
+
+    def _voxel_stage(self, volume, panel, raw_images):
+        comparisons = self._active_snraware()
+        comparison = comparisons.get(volume.comparison_key)
+        if panel == 0:
+            map_values = comparison.raw if comparison is not None and comparison.raw is not None else volume.image
+            return "Raw", raw_images, map_values
+
+        # Inspect the source series from the snapshot that supplied the displayed map.
+        archived = self._result.snraware
+        source_stages = archived if comparison is archived.get(volume.comparison_key) else self._snraware_comparisons
+        if panel == 1 and comparison.q_corrected is not None:
+            stage, attribute = "Q-corrected", "q_corrected"
+        else:
+            stage, attribute = "SNRAware", "image"
+        map_values = getattr(comparison, attribute)
+        images = tuple(getattr(source_stages.get(index), attribute, None) for index in range(len(raw_images)))
+        return stage, images, map_values
+
+    def _inspect_map_voxel(self, chart, item, event):
+        volume = self._selected_inspectable_map()
+        if volume is None or self._loading is not None or event.button() != Qt.MouseButton.LeftButton:
+            return
+        panel = next((index for index, (plot, _, _) in enumerate(self._charts) if chart is plot), None)
+        scene_point = event.scenePos()
+        if panel is None or not chart.getViewBox().sceneBoundingRect().contains(scene_point):
+            return
+        point = item.mapFromScene(scene_point)
+        row, column = floor(point.y()), floor(point.x())
+        plane = self.navigation.index.value() - 1
+        if not (0 <= plane < volume.image.shape[0] and 0 <= row < volume.image.shape[1]
+                and 0 <= column < volume.image.shape[2]):
+            return
+
+        result = self._result
+        source = result.adc_source if volume.adc_map else result.relaxometry
+        stage, images, map_values = self._voxel_stage(volume, panel, source.images)
+        if any(image is None or image.shape != map_values.shape for image in images):
+            if self._voxel_dialog is not None:
+                self._voxel_dialog.hide()
+            self.voxel_hint.setText(f"The complete {stage} source series is unavailable for inspection.")
+            return
+        index = (plane, row, column)
+        position = " · ".join(f"{axis.upper()} {value}" for axis, value in zip(volume.axes[::-1], index, strict=True))
+        series = self._voxel_series.get(stage)
+        try:
+            if series is None:
+                if volume.adc_map:
+                    series = AdcVoxelSeries(source.b_values, images)
+                else:
+                    threshold = result.preview_threshold
+                    if threshold is None:
+                        threshold = result.map_threshold.original
+                    series = VoxelFitSeries(result.sequence_name, source.times_s, images, threshold, source.noise_sigma_mv)
+                self._voxel_series[stage] = series
+            inspection = series.inspect(index, map_values[index])
+        except ValueError as error:
+            if self._voxel_dialog is not None:
+                self._voxel_dialog.hide()
+            self.voxel_hint.setText(f"Voxel inspection is unavailable: {error}")
+            return
+        if self._voxel_dialog is None:
+            self._voxel_dialog = RelaxometryVoxelDialog(self)
+        self.voxel_hint.setText("Click a map voxel to inspect its signal and fit.")
+        if volume.adc_map:
+            self._voxel_dialog.show_adc(inspection, position=position, stage=stage)
+        else:
+            self._voxel_dialog.show_voxel(inspection, position=position, stage=stage)
 
     @Slot()
     def _review(self):

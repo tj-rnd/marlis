@@ -174,7 +174,8 @@ def _validate_report(report: SnrawareQC) -> None:
 def _valid_product(key: int | str) -> bool:
     if type(key) is int:
         return key >= 0
-    return isinstance(key, str) and (key == "adc" or re.fullmatch(r"adc-(?:[1-9]|1[0-2])", key) is not None)
+    return isinstance(key, str) and (key in ("adc", "t1_map", "t2_map")
+                                     or re.fullmatch(r"adc-(?:[1-9]|1[0-2])", key) is not None)
 
 
 def _json_numpy_scalar(value):

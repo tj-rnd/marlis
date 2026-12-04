@@ -67,9 +67,10 @@ class SnrawareQCDialog(QDialog):
             detail = renderer(canvas.figure, report.normalization)
             if _recorded_background_roi(report) is not None:
                 detail += "\nOpen Background ROI to see the region used for the histograms."
+        elif tab == 1 and canonical:
+            detail = _redeem_denoising_figure(canvas.figure, report.denoising, report.display_reflections_zyx)
         elif tab == 1:
-            renderer = _redeem_denoising_figure if canonical else _denoising_figure
-            detail = renderer(canvas.figure, report.denoising)
+            detail = _denoising_figure(canvas.figure, report.denoising)
         else:
             detail = _background_roi_figure(canvas.figure, report)
         label.setText(detail)
@@ -123,15 +124,17 @@ def _normalization_figure(figure, qc):
 
 def _denoising_figure(figure, qc):
     axes = figure.subplots(2, 3)
-    residual = qc.residual_middle
-    slice_number = qc.slice_index + 1
+    # Legacy reports used the inverse FFT on every model image axis.
+    order, rows, columns = _display_indices((qc.rms.size, *qc.residual_middle.shape), (True, True, True))
+    residual = qc.residual_middle[np.ix_(rows, columns)]
+    slice_number = order[qc.slice_index] + 1
     limit = float(np.percentile(np.abs(residual), 99.5)) or 1
     for axis, image, label, cmap, lower in zip(
         axes[0], (np.abs(residual), residual.real, residual.imag), ("Magnitude", "Real", "Imaginary"),
         ("magma", "RdBu_r", "RdBu_r"), (0, -limit, -limit), strict=True,
     ):
         rendered = axis.imshow(image, cmap=cmap, vmin=lower, vmax=limit, origin="lower")
-        axis.set(title=f"{label} residual · slice {slice_number}", xticks=[], yticks=[])
+        axis.set(title=f"{label} residual · Raw slice {slice_number}", xticks=[], yticks=[])
         figure.colorbar(rendered, ax=axis, shrink=0.8)
 
     for axis, values, title, ylabel in zip(
@@ -139,8 +142,8 @@ def _denoising_figure(figure, qc):
         ("Output vs residual", "Residual magnitude", "Complex residual"),
         ("Mean |Pearson r|", "Moran I", "RMS (noise units)"), strict=True,
     ):
-        axis.plot(np.arange(1, len(values) + 1), np.asarray(values, dtype=float))
-        axis.set(title=title, xlabel="Slice", ylabel=ylabel)
+        axis.plot(np.arange(1, len(order) + 1), np.asarray(values, dtype=float)[order])
+        axis.set(title=title, xlabel="Raw slice", ylabel=ylabel)
         axis.grid(alpha=0.25)
     metrics = ["Residual = model input − model output"]
     if qc.relative_l2 is not None:
@@ -182,12 +185,15 @@ def _redeem_normalization_figure(figure, qc):
             if row == 2:
                 axis.set_xlabel("Normalized intensity")
 
-    readout_label = "Readout bin (REDEEM order)"
-    noise.plot(qc.mean_magnitude, label="Measured mean")
-    noise.plot(qc.fitted_mean_magnitude, label="Applied fit")
+    # REDEEM fits noise in centered inverse-FFT order. The Raw viewer uses
+    # the forward FFT, independently of the signed acquisition lattice.
+    readout_order = centered_fft_reflection_indices(qc.relative_profile.size)
+    readout_label = "Readout bin (Raw image order)"
+    noise.plot(qc.mean_magnitude[readout_order], label="Measured mean")
+    noise.plot(qc.fitted_mean_magnitude[readout_order], label="Applied fit")
     noise.set(title="Noise readout profile", xlabel=readout_label, ylabel="Magnitude (ADC units)")
     noise.legend()
-    profile.plot(qc.relative_profile)
+    profile.plot(qc.relative_profile[readout_order])
     profile.axhline(1, color="0.6", linestyle=":")
     profile.set(title="Relative noise profile q(x)", xlabel=readout_label, ylabel="Amplitude factor")
 
@@ -197,6 +203,21 @@ def _redeem_normalization_figure(figure, qc):
         metrics.append("Background region unavailable")
     return "\n".join((" · ".join(metrics), *qc.warnings))
 
+
+def _display_indices(shape, reflections):
+    if reflections is None:
+        return tuple(np.arange(length) for length in shape)
+    return tuple(
+        centered_fft_reflection_indices(length) if reflect else np.arange(length)
+        for length, reflect in zip(shape, reflections, strict=True)
+    )
+
+
+def _roi_ranges(order, start, stop):
+    """Return contiguous display intervals for the exact recorded pixels."""
+    inside = (start <= order) & (order < stop)
+    boundaries = np.flatnonzero(np.diff(inside, prepend=False, append=False))
+    return boundaries.reshape(-1, 2)
 
 
 def _recorded_background_roi(report):
@@ -228,21 +249,28 @@ def _background_roi_figure(figure, report):
     shape = report.denoising.residual_middle.shape
     depth = report.denoising.rms.size
     height, width = shape
+    reflections = report.display_reflections_zyx
+    slices, rows, columns = _display_indices((depth, height, width), reflections)
+    x_ranges, y_ranges = _roi_ranges(columns, x0, x1), _roi_ranges(rows, y0, y1)
+    convention = "Raw" if reflections is not None else "REDEEM"
     axis = figure.subplots()
     if (isinstance(magnitude, np.ndarray) and magnitude.shape == shape and magnitude.dtype.kind in "fiu"
             and np.all(np.isfinite(magnitude)) and np.all(magnitude >= 0)):
-        axis.imshow(magnitude, cmap="gray", origin="lower", interpolation="nearest")
+        axis.imshow(magnitude[np.ix_(rows, columns)], cmap="gray", origin="lower", interpolation="nearest")
         title = "Raw magnitude"
         missing = None
     else:
         title = "Recorded background region"
         axis.grid(alpha=0.25)
         missing = "Raw slice unavailable in this QC report."
-    axis.add_patch(Rectangle(
-        (x0 - 0.5, y0 - 0.5), x1 - x0, y1 - y0, fill=False, edgecolor="tab:orange", linewidth=2,
-    ))
+    for bottom, top in y_ranges:
+        for left, right in x_ranges:
+            axis.add_patch(Rectangle(
+                (left - 0.5, bottom - 0.5), right - left, top - bottom,
+                fill=False, edgecolor="tab:orange", linewidth=2,
+            ))
     axis.set(
-        title=f"{title} · REDEEM slice {index + 1} of {depth}",
+        title=f"{title} · {convention} slice {slices[index] + 1} of {depth}",
         xlabel="Readout index (x)", ylabel="Phase-encode index (y)",
         xlim=(-0.5, width - 0.5), ylim=(-0.5, height - 0.5), aspect="equal",
     )
@@ -250,11 +278,14 @@ def _background_roi_figure(figure, report):
     axis.xaxis.set_major_locator(MaxNLocator(integer=True))
     axis.yaxis.set_major_locator(MaxNLocator(integer=True))
 
-    details = [f"x {x0}–{x1 - 1}", f"y {y0}–{y1 - 1}"]
+    def describe_ranges(ranges):
+        return ", ".join(str(start) if stop - start == 1 else f"{start}–{stop - 1}" for start, stop in ranges)
+
+    details = [f"x {describe_ranges(x_ranges)}", f"y {describe_ranges(y_ranges)}"]
     if background["roi"].get("origin") == "automatic_candidate":
         details.append("Automatic background candidate")
     if background.get("scope") == "whole_volume":
-        details.append(f"Same rectangle pooled across all {depth} slices")
+        details.append(f"Same region pooled across all {depth} slices")
     voxels = background.get("n_voxels")
     if type(voxels) is int and voxels > 0:
         details.append(f"{voxels:,} voxels")
@@ -266,25 +297,28 @@ _REDEEM_CORRELATION_SERIES = (
 )
 
 
-def _redeem_denoising_figure(figure, qc):
+def _redeem_denoising_figure(figure, qc, reflections=None):
     grid = figure.add_gridspec(3, 2, height_ratios=(1, 1, 0.9))
     image = figure.add_subplot(grid[:2, 0])
     correlation = figure.add_subplot(grid[0, 1])
     moran = figure.add_subplot(grid[1, 1], sharex=correlation)
     table = figure.add_subplot(grid[2, :])
-    slice_number = qc.slice_index + 1
-    rendered = image.imshow(np.abs(qc.residual_middle), cmap="magma", origin="lower")
-    image.set(title=f"Residual magnitude · slice {slice_number}", xticks=[], yticks=[])
+    order, rows, columns = _display_indices((qc.rms.size, *qc.residual_middle.shape), reflections)
+    slice_number = order[qc.slice_index] + 1
+    convention = "Raw" if reflections is not None else "REDEEM"
+    residual = qc.residual_middle[np.ix_(rows, columns)]
+    rendered = image.imshow(np.abs(residual), cmap="magma", origin="lower")
+    image.set(title=f"Residual magnitude · {convention} slice {slice_number}", xticks=[], yticks=[])
     figure.colorbar(rendered, ax=image, shrink=0.8)
 
     metrics = qc.redeem_measures["full"]
-    slices = np.arange(1, len(metrics["correlation"]["per_slice"]) + 1)
+    slices = np.arange(1, len(order) + 1)
     for name, label in _REDEEM_CORRELATION_SERIES:
-        correlation.plot(slices, np.asarray(metrics[name]["per_slice"], dtype=float), label=label)
+        correlation.plot(slices, np.asarray(metrics[name]["per_slice"], dtype=float)[order], label=label)
     correlation.set(title="Output–residual correlation", ylabel="Absolute Pearson r")
     correlation.legend()
-    moran.plot(slices, np.asarray(metrics["moran_i"]["per_slice"], dtype=float))
-    moran.set(title="Moran’s I · magnitude residual", xlabel="Slice", ylabel="Moran’s I")
+    moran.plot(slices, np.asarray(metrics["moran_i"]["per_slice"], dtype=float)[order])
+    moran.set(title="Moran’s I · magnitude residual", xlabel=f"{convention} slice", ylabel="Moran’s I")
     for axis in (correlation, moran):
         axis.axvline(slice_number, color="0.5", linestyle=":")
         axis.grid(alpha=0.25)

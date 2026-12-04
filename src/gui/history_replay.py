@@ -20,7 +20,7 @@ from mrd_io.workflows.pulseq_file_mrd import read_pulseq_file_mrd
 from mrd_io.workflows.rare_mrd import reconstruct_rare_mrd
 from mrd_io.workflows.rabiflops_mrd import analyze_rabiflops_mrd
 from mrd_io.workflows.relaxation_measurement_mrd import read_relaxation_measurement_mrd
-from mrd_io.workflows.relaxometry_mrd import read_relaxometry_mrd
+from mrd_io.workflows.relaxometry_mrd import RelaxometryResult, read_relaxometry_mrd
 from mrd_io.workflows.shimming_mrd import read_shimming_mrd
 from mrd_io.workflows.spin_echo_1d_mrd import analyze_spin_echo_1d_mrd, gradient_phantom_lengths_m
 from mrd_io.workflows.spin_echo_rabiflops_mrd import analyze_spin_echo_rabiflops_mrd
@@ -46,7 +46,7 @@ from sequences.spin_echo.spin_echo import analyze_spin_echo
 from sequences.spin_echo_1d.gradient_efficiency_1d import _calibration_profile, _measure_profile
 from snraware.comparison import SnrawareComparison
 from snraware.mrd_storage import read_snraware_stages
-from snraware.processing import background_roi_reference
+from snraware.processing import background_roi_reference, qc_view_reflections, reconstruct_relaxometry_source
 from snraware.qc_archive import read_snraware_qc
 
 from .echo_train_workflows import ECHO_TRAIN_INITIAL_SUMMARY, echo_train_views
@@ -71,6 +71,12 @@ class MapThreshold:
 
 
 @dataclass(frozen=True)
+class AdcHistorySource:
+    b_values: tuple[float, ...]
+    images: tuple[np.ndarray, ...]
+
+
+@dataclass(frozen=True)
 class HistoryResult:
     sequence_name: str
     status: str
@@ -89,6 +95,8 @@ class HistoryResult:
     map_versions: tuple[str, ...] = ()
     map_version: int = 0
     measurement_id: str | None = None
+    relaxometry: RelaxometryResult | None = None
+    adc_source: AdcHistorySource | None = None
 
 
 _SIGNALS = {"fid", "fid_raw", "spin_echo", "spin_echo_raw"}
@@ -97,6 +105,7 @@ _SHIMS = {"shimming", "spin_echo_shimming"}
 _RF = {"rabiflops", "spin_echo_rabiflops"}
 _NOISE = {"noise", "noise_profile"}
 _DIFFUSION_SERIES = {"adc_map", "rapid"}
+_RELAXOMETRY_MAPS = {"t1_map", "t2_map"}
 _SNRAWARE = {"rare", "dwi"}
 _CALIBRATION_FIELDS = {
     "larmor_hz": ("Larmor frequency", "Hz"),
@@ -448,6 +457,8 @@ def _diffusion_series(path, run, base):
         return _with_snraware(path, run, replace(restored, volumes=tuple(volumes)))
     b_values = [image.central_b for image in images]
     data = [image.reconstruction.image for image in images]
+    if not rapid:
+        restored = replace(restored, adc_source=AdcHistorySource(tuple(b_values), tuple(data)))
 
     def fit_adc(volumes, fraction):
         b, ordered = zip(*sorted(zip(b_values, volumes, strict=True), key=lambda item: item[0]))
@@ -499,14 +510,14 @@ def _diffusion_series(path, run, base):
             maps = analyze_rapid(volumes, directions, b_values, threshold_fraction=fraction).directional_maps
             return {f"adc-{index}": data for index, data in enumerate(maps, 1)}
 
-        comparisons, detail = _refit_diffusion_stages(archived.snraware, len(images), raw_maps, fit_stage)
+        comparisons, detail = _refit_comparison_maps(archived.snraware, len(images), raw_maps, fit_stage)
         return replace(updated, snraware=comparisons, detail=detail)
 
     label = "Mean-reference threshold (%)" if rapid else "Smoothed low-b reference threshold (%)"
     return _offer_threshold(archived, label, original * 100, refit)
 
 
-def _refit_diffusion_stages(archive, source_count, raw_maps, fit):
+def _refit_comparison_maps(archive, source_count, raw_maps, fit):
     comparisons = {key: value for key, value in archive.items() if isinstance(key, int)}
     source = tuple(comparisons.get(index) for index in range(source_count))
     if not comparisons or any(item is None for item in source):
@@ -607,19 +618,28 @@ def _relaxation_measurement(run, base, _meta):
     return replace(base, summaries=views, initial_summary=views[0][0])
 
 
-def _relaxometry(run, base, _meta):
+def _relaxometry(path, run, base):
     result = read_relaxometry_mrd(run)
+    base = replace(base, relaxometry=result)
     views = relaxometry_result_views(result)
     if not views:
         return replace(base, detail="No complete relaxometry images are available.")
-    archived = _series_views(base, views)
+    archived = _with_snraware(path, run, _series_views(base, views))
     if result.map_s is None:
         return archived
 
+    key = result.sequence_name
+    fit = fit_t1_map if key == "t1_map" else fit_t2_map
+
     def build_map(**parameters):
-        fit = fit_t1_map if result.sequence_name == "t1_map" else fit_t2_map
-        values = fit(result.images, result.times_s, **parameters).astype(np.float32)
-        return _series_views(base, relaxometry_result_views(replace(result, map_s=values)))
+        def fit_stage(volumes):
+            values = fit(volumes, result.times_s, **parameters).astype(np.float32)
+            return {key: values}
+
+        raw_maps = fit_stage(result.images)
+        updated = _series_views(base, relaxometry_result_views(replace(result, map_s=raw_maps[key])))
+        comparisons, detail = _refit_comparison_maps(archived.snraware, len(result.images), raw_maps, fit_stage)
+        return replace(updated, snraware=comparisons, detail="\n".join(filter(None, (archived.detail, detail))))
 
     if result.sequence_name == "t1_map":
         return _offer_threshold(archived, "Longest-TI reference threshold (%)", DEFAULT_T1_THRESHOLD_FRACTION * 100,
@@ -662,40 +682,66 @@ _ANALYZERS = {
     "spds_afi": _spds_afi,
     "spgr": _spgr,
     "pulseq_file": _pulseq_file,
-    "t1_map": _relaxometry,
-    "t2_map": _relaxometry,
     "t1_measurement": _relaxation_measurement,
     "t2_measurement": _relaxation_measurement,
 }
 
 
-def _with_background_roi_previews(run, reports, views):
-    """Supply the raw reference plane for archived QC written before previews."""
-    previews = {}
-    grouped = run.header.measurement_information.sequence_name in ("adc_map", "rapid")
+def _with_snraware_view_metadata(run, reports, views):
+    """Align archived QC to its source viewer and recover older ROI previews."""
+    sequence = run.header.measurement_information.sequence_name
+    relaxometry = sequence in _RELAXOMETRY_MAPS
+    grouped = relaxometry or sequence in _DIFFUSION_SERIES
+
+    # Derived maps reuse the archived report objects and labels of their source volumes.
+    sources = {}
     for key, entries in reports.items():
-        view = views.get(key)
-        if type(key) is not int or view is None or view.kspace is None:
+        if type(key) is not int:
             continue
-        for _, report in entries:
-            normalization = report.normalization
-            background = normalization.redeem_background
-            if normalization.background_roi_magnitude is not None or not background or id(report) in previews:
+        for label, report in entries:
+            if report.denoising.redeem_measures is None:
                 continue
-            roi = background.get("roi")
-            if not isinstance(roi, dict) or type(roi.get("slice_index")) is not int:
-                continue
+            record = (label, id(report))
+            if record not in sources:
+                sources[record] = (key, report)
+            elif sources[record][0] != key:
+                sources[record] = (None, report)
+
+    updates = {}
+    for record, (key, report) in sources.items():
+        view = views.get(key)
+        if key is None or view is None:
+            continue
+        denoising = report.denoising
+        if view.image.shape != (denoising.rms.size, *denoising.residual_middle.shape):
+            continue
+        weighting = key if grouped else None
+        reflections = report.display_reflections_zyx
+        try:
+            reflections = qc_view_reflections(run, view.image.shape, weighting=weighting)
+        except (TypeError, ValueError, ArithmeticError):
+            pass  # The dialog can still show the QC in its original coordinates.
+
+        normalization = report.normalization
+        roi = (normalization.redeem_background or {}).get("roi")
+        if (normalization.background_roi_magnitude is None and (view.kspace is not None or relaxometry)
+                and isinstance(roi, dict) and type(roi.get("slice_index")) is int):
             try:
+                kspace = reconstruct_relaxometry_source(run, view.image, key).kspace if relaxometry else view.kspace
                 plane = background_roi_reference(
-                    run, view.image, view.kspace, roi["slice_index"], weighting=key if grouped else None,
+                    run, view.image, kspace, roi["slice_index"], weighting=weighting,
                 )
             except (TypeError, ValueError, ArithmeticError):
-                continue  # The dialog can still show the recorded ROI on its native grid.
-            previews[id(report)] = replace(report, normalization=replace(normalization, background_roi_magnitude=plane))
-    if not previews:
+                pass  # The dialog can still show the recorded ROI outline.
+            else:
+                normalization = replace(normalization, background_roi_magnitude=plane)
+        if reflections is not None or normalization is not report.normalization:
+            updates[record] = replace(report, normalization=normalization, display_reflections_zyx=reflections)
+
+    if not updates:
         return reports
     return {
-        key: tuple((label, previews.get(id(report), report)) for label, report in entries)
+        key: tuple((label, updates.get((label, id(report)), report)) for label, report in entries)
         for key, entries in reports.items()
     }
 
@@ -719,7 +765,7 @@ def _with_snraware(path: Path, run: MrdRun, result: HistoryResult) -> HistoryRes
     views = {view.comparison_key: view for _, _, view in result.volumes if not view.partial}
     if isinstance(result.view, VolumeView) and not result.view.partial:
         views[result.view.comparison_key] = result.view
-    qc = _with_background_roi_previews(run, qc, views)
+    qc = _with_snraware_view_metadata(run, qc, views)
     comparisons = {}
     for key, images in stored.items():
         if key not in views or "snraware" not in images:
@@ -743,7 +789,7 @@ def _map_products(result):
         def item(stage, data):
             return MapProduct(key, stage, data, view.axes, view.fov_m)
         products.append(item("raw", view.image))
-        comparison = result.snraware.get(key)
+        comparison = result.snraware.get(view.comparison_key)
         if comparison is not None:
             if comparison.q_corrected is not None:
                 products.append(item("q_corrected", comparison.q_corrected))
@@ -805,6 +851,14 @@ def _saved_map(archived, run, revision):
         items = _spds_afi_views(replace(read_spds_afi_mrd(run), b1_t=data), encoding, revision.threshold_value / 100)
     else:
         items = relaxometry_result_views(replace(read_relaxometry_mrd(run), map_s=data))
+        comparisons = {key: value for key, value in archived.snraware.items() if isinstance(key, int)}
+        if ("map", "snraware") in revision.products:
+            old = archived.snraware.get(name)
+            comparisons[name] = SnrawareComparison(
+                revision.products["map", "snraware"], old.qc if old is not None else (), raw=data,
+                q_corrected=revision.products.get(("map", "q_corrected")),
+            )
+        return replace(_series_views(archived, items), snraware=comparisons)
     return _series_views(archived, items)
 
 
@@ -855,6 +909,8 @@ def load_history(path: Path, map_version: int | None = None) -> HistoryResult:
         result = replace(base, view=_signal(run.acquisitions, echo=name.startswith("spin_echo")))
     elif name in _DIFFUSION_SERIES:
         result = _diffusion_series(path, run, base)
+    elif name in _RELAXOMETRY_MAPS:
+        result = _relaxometry(path, run, base)
     elif name in _ANALYZERS:
         result = _ANALYZERS[name](run, base, _metadata(run))
     else:

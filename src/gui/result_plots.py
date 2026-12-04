@@ -231,7 +231,13 @@ def _draw_image(chart, item, bar, image, *, fit_axes=True):
     chart.setLabel("left", image.y_label, color="#293340")
     if bar is not None:
         ticks = image.colorbar_ticks
-        labels = [(value, f"{value:.4g}") for value in ticks] if ticks is not None else None
+        labels = None
+        if ticks is not None:
+            count = len(set(ticks))
+            for precision in range(4, 18):
+                labels = [(value, f"{value:.{precision}g}") for value in ticks]
+                if len({label for _, label in labels}) == count:
+                    break
         bar.axis.setLabel(image.colorbar_label, color="#293340")
         if image.colorbar_fit_labels and labels:
             font = chart.font()

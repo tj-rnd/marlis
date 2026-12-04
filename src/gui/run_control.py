@@ -41,6 +41,7 @@ class AcquisitionTiming:
     expected_end: float | None = None
     preparation_s: tuple[float, ...] = ()
     elapsed_s: tuple[float, ...] = ()
+    total: int = 1
 
 
 class RunTiming:
@@ -124,6 +125,7 @@ class RunTiming:
             self._report_acquisition(AcquisitionTiming(
                 index=self._completed, phase=phase, started_at=started_at, expected_end=expected_end,
                 preparation_s=self._preparation_s, elapsed_s=self._acquisition_elapsed_s,
+                total=self._acquisitions,
             ))
 
 

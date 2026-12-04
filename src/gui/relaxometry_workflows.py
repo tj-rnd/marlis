@@ -46,17 +46,17 @@ def preview_t2_map(system, values: Values, scanner=None):
     return cartesian_preview(plan_mese_trs(system=system, **cartesian_parameters(values)))
 
 
-def _source_volume(image, fov_m, axes, dwell_s, label):
+def _source_volume(image, fov_m, axes, dwell_s, label, index):
     sampling = _sampling_values(dwell_s, image.shape[-1]) if dwell_s is not None else None
-    return VolumeView(image, None, fov_m, axes, sampling, False, label, show_phase=True)
+    return VolumeView(image, None, fov_m, axes, sampling, False, label, show_phase=True, comparison_key=index)
 
 
-def _map_volume(data, fov_m, axes, label, quantity):
+def _map_volume(data, fov_m, axes, label, quantity, sequence_name):
     finite = data[np.isfinite(data)]
     maximum = float(finite.max()) if finite.size else 1e-3
     return VolumeView(data, None, fov_m, axes, None, False, label,
                       field_map_levels=(0, maximum), field_map_label=f"{quantity} (ms)",
-                      field_map_scale=1e3)
+                      field_map_scale=1e3, comparison_key=sequence_name)
 
 
 def _labels(sequence_name):
@@ -68,10 +68,11 @@ def relaxometry_result_views(result):
     views = []
     for index, image in enumerate(result.images):
         label = _time_label(time_name, result.times_s[index])
-        views.append((label, _source_volume(image, result.fov_m, result.axes, result.dwell_s, label)))
+        views.append((label, _source_volume(image, result.fov_m, result.axes, result.dwell_s, label, index)))
     if result.map_s is not None:
         label = f"{quantity} Map"
-        views.append((label, _map_volume(result.map_s, result.fov_m, result.axes, label, quantity)))
+        views.append((label, _map_volume(result.map_s, result.fov_m, result.axes, label, quantity,
+                                         result.sequence_name)))
     return tuple(views)
 
 
@@ -82,20 +83,24 @@ def _run_map(execution, *, name, times_s, axes, acquire):
     def report_window(completed, total):
         nonlocal next_update
         now = monotonic()
-        if now >= next_update or completed == total:
+        last_in_image = name == "t1_map" and completed % (total // len(times_s)) == 0
+        if now >= next_update or completed == total or last_in_image:
             next_update = now + 0.25
             execution.report(Progress(f"{quantity} windows: {completed} of {total}", completed, total))
 
     def report_image(index, image, fov_m, dwell_s):
         label = _time_label(time_name, times_s[index])
-        volume = _source_volume(image, fov_m, axes, dwell_s, label)
-        execution.report(Progress(f"{label} ready", acquisition_view=volume, acquisition_label=label))
+        volume = _source_volume(image, fov_m, axes, dwell_s, label, index)
+        t1_weighting = (index, len(times_s), image) if name == "t1_map" else None
+        execution.report(Progress(
+            f"{label} ready", acquisition_view=volume, acquisition_label=label, t1_weighting=t1_weighting,
+        ))
 
     path, result = _save_run(execution, name, lambda path: acquire(path, report_window, report_image))
     if result.status != "completed" or result.map_s is None:
         raise RuntimeError(f"{quantity} map unavailable. MRD: {path}")
     label = f"{quantity} Map"
-    volume = _map_volume(result.map_s, result.fov_m, result.axes, label, quantity)
+    volume = _map_volume(result.map_s, result.fov_m, result.axes, label, quantity, name)
     execution.report(Progress(f"{quantity} map ready", acquisition_view=volume, acquisition_label=label))
     return RunResult(volume, path.name)
 

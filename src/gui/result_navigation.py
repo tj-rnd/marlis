@@ -5,10 +5,13 @@ from dataclasses import replace
 from math import prod
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QSlider, QSpinBox, QWidget
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QSpinBox, QWidget,
+)
 
 from snraware.comparison import SnrawareComparison
 
+from .t1_color_scale import ADC_COLOR_UNIT, AdcColorScaleDialog, T1ColorScale, T1ColorScaleDialog
 from .workflows import ResultView, VolumeView, WindowSeries
 
 
@@ -22,6 +25,10 @@ _PLANE_ORDERS = {
 _PADDING_THREADS = ThreadPoolExecutor(max_workers=1, thread_name_prefix="spds-zero-padding")
 _MAX_PADDED_VOXELS = 2 ** 21
 DEFAULT_FIELD_PADDING = 2
+_RELAXOMETRY_COLOR_DEFAULTS = {
+    "t1_map": ("T₁", T1ColorScale(manual_limits_ms=(80, 450))),
+    "t2_map": ("T₂", T1ColorScale(manual_limits_ms=(80, 450))),
+}
 
 
 class ResultNavigation(QWidget):
@@ -66,6 +73,8 @@ class ResultNavigation(QWidget):
         self.interpolation_factor.valueChanged.connect(self._display)
         self.interpolation_label = QLabel("Interpolation")
         self.interpolation_label.setBuddy(self.interpolation_factor)
+        self.relaxometry_color_scale_button = QPushButton()
+        self.relaxometry_color_scale_button.clicked.connect(self._edit_map_color_scale)
         self.legend = QCheckBox("Show legend")
         self.legend.toggled.connect(self._display)
         self.index = QSlider(Qt.Orientation.Horizontal)
@@ -83,12 +92,13 @@ class ResultNavigation(QWidget):
         row.addWidget(self.interpolation_factor)
         row.addWidget(self.index, 1)
         row.addWidget(self.label)
+        row.addWidget(self.relaxometry_color_scale_button)
         row.addWidget(self.legend)
         self.mode.currentIndexChanged.connect(self._display)
         self.index.valueChanged.connect(self._display)
         self.clear()
 
-    def clear(self, *, padding_factor=DEFAULT_FIELD_PADDING):
+    def clear(self, *, padding_factor=DEFAULT_FIELD_PADDING, preserve_relaxometry_color_scale=False):
         if self._padding_job is not None:
             self._padding_job[2].cancel()
         self._padding_job = self._padding_result = None
@@ -103,6 +113,12 @@ class ResultNavigation(QWidget):
         self._selection: dict[str, str] = {}
         self._slice_plane = "XY"
         self._slice_positions: dict[str, tuple[int, int]] = {}
+        if not preserve_relaxometry_color_scale:
+            self._relaxometry_color_scales = {key: scale for key, (_, scale) in _RELAXOMETRY_COLOR_DEFAULTS.items()}
+            self._adc_color_limits = None
+        self._map_color_key = None
+        self._native_color_limits = None
+        self.relaxometry_color_scale_button.hide()
         self.group_item.hide()
         self.component.hide()
         self.plane.hide()
@@ -247,6 +263,64 @@ class ResultNavigation(QWidget):
         self._snraware = comparisons
         self._display()
 
+    def _edit_map_color_scale(self):
+        key = self._map_color_key
+        if key is None:
+            return
+        if key == "adc":
+            dialog = AdcColorScaleDialog(self._adc_color_limits or self._native_color_limits, self)
+        else:
+            quantity, _ = _RELAXOMETRY_COLOR_DEFAULTS[key]
+            dialog = T1ColorScaleDialog(
+                self._native_color_limits[1], self._relaxometry_color_scales[key], self, quantity=quantity,
+            )
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                if key == "adc":
+                    self._adc_color_limits = dialog.limits()
+                else:
+                    self._relaxometry_color_scales[key] = dialog.scale()
+                self._display()
+        finally:
+            dialog.deleteLater()
+
+    def _apply_map_color_scale(self, view: ResultView, volume: VolumeView | None) -> ResultView:
+        adc = volume is not None and volume.adc_map and volume.comparison_key == "adc"
+        relaxometry = volume is not None and volume.field_map_levels is not None
+        key = volume.comparison_key if adc or relaxometry else None
+        if not adc and key not in _RELAXOMETRY_COLOR_DEFAULTS:
+            self._map_color_key = None
+            self._native_color_limits = None
+            self.relaxometry_color_scale_button.hide()
+            return view
+
+        self._map_color_key = key
+        self._native_color_limits = view.image.levels
+        if adc:
+            quantity, unit = "ADC", ADC_COLOR_UNIT
+            limits = self._adc_color_limits or self._native_color_limits
+        else:
+            # The relaxometry plane carries the maximum across the full volume and comparison stages.
+            quantity, _ = _RELAXOMETRY_COLOR_DEFAULTS[key]
+            unit = "ms"
+            limits = self._relaxometry_color_scales[key].limits(self._native_color_limits[1])
+        low, high = limits
+        self.relaxometry_color_scale_button.setText(f"{quantity} color scale…")
+        self.relaxometry_color_scale_button.setObjectName(f"{key.removesuffix('_map')}ColorScaleButton")
+        self.relaxometry_color_scale_button.setToolTip(f"Change the display range ({low:.5g}–{high:.5g} {unit}).")
+        self.relaxometry_color_scale_button.show()
+        if adc and limits == self._native_color_limits:
+            return view
+        ticks = tuple(low * (1 - fraction) + high * fraction for fraction in (0, .25, .5, .75, 1))
+        return replace(
+            view,
+            image=replace(view.image, levels=limits, colorbar_ticks=ticks),
+            q_corrected_image=(replace(view.q_corrected_image, levels=limits, colorbar_ticks=ticks)
+                               if view.q_corrected_image is not None else None),
+            denoised_image=(replace(view.denoised_image, levels=limits, colorbar_ticks=ticks)
+                            if view.denoised_image is not None else None),
+        )
+
     def _volume_plane(self, volume, index, *, kspace=False, phase=False, array_order=None,
                       interpolation_factor=1):
         comparison = self._snraware.get(volume.comparison_key)
@@ -341,12 +415,13 @@ class ResultNavigation(QWidget):
             self.index.setEnabled(count > 1)
             self.label.setText(f"{label} · {value} / {count}")
             self.label.show()
-            self.view_changed.emit(view)
+            self.view_changed.emit(self._apply_map_color_scale(view, None))
             return
         groups = self._groups
         group = self.mode.currentText()
         group_visible = group in groups
         series = self._series[mode] if mode < len(self._series) else None
+        volume = series
         acquisition_visible = mode == 0 and bool(self._acquisitions)
         self.group_item.setVisible(group_visible)
         phase_available = series is not None and series.show_phase
@@ -368,12 +443,14 @@ class ResultNavigation(QWidget):
             self._set_group_items(list(entries), self._selection[group], "Direction image")
             self.index.setAccessibleName("Image slice")
             self.label.setText(f"Image slice {value} / {count}")
-            view = self._volume_plane(entries[self._selection[group]], value - 1)
+            volume = entries[self._selection[group]]
+            view = self._volume_plane(volume, value - 1)
         elif series is not None:
             phase = phase_available and self.component.currentIndex() == 1
             view = self._series_plane(series, phase=phase)
         elif self._volume is not None:
             kspace = mode == 1
+            volume = None if kspace else self._volume
             self.index.setAccessibleName("Phase encode 2" if kspace else "Image slice")
             self.label.setText(f"{self.index.accessibleName()} {value} / {count}")
             view = self._volume_plane(self._volume, value - 1, kspace=kspace)
@@ -405,4 +482,4 @@ class ResultNavigation(QWidget):
                     curves = tuple(replace(curve, show_legend=self.legend.isChecked()) for curve in curves)
                 view = replace(view, curves=curves)
         self.legend.setVisible(dense_legend)
-        self.view_changed.emit(view)
+        self.view_changed.emit(self._apply_map_color_scale(view, volume))

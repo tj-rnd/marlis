@@ -28,6 +28,7 @@ _METHOD = "qa.snraware.processing_method"
 _AXES = "qa.snraware.read_ph1_ph2_axes"
 _VOLUME_UNITS = "source ADC units"
 _ADC_UNITS = "mm2/s"
+_RELAXOMETRY_MAP_NAMES = {"t1_map": "T1 map", "t2_map": "T2 map"}
 _VOLUME_SERIES = 1
 _ADC_SERIES = 2
 
@@ -36,12 +37,16 @@ class _ReadoutGeometry:
     def __init__(self):
         self.counts = {}
         self.dwell_s = {}
+        self.contrast_counts = {}
 
     def add(self, window):
-        key = None if window.head.idx is None else window.head.idx.set
+        counters = window.head.idx
+        key = None if counters is None else counters.set
         self.counts[key] = self.counts.get(key, 0) + 1
         if window.head.flags & (mrd.AcquisitionFlags.IS_NOISE_MEASUREMENT | mrd.AcquisitionFlags.IS_DUMMYSCAN_DATA):
             return
+        contrast = None if counters is None else counters.contrast
+        self.contrast_counts[contrast] = self.contrast_counts.get(contrast, 0) + 1
         dwell = effective_dwell_s(window)
         if self.dwell_s.setdefault(key, dwell) != dwell:
             raise ValueError("SNRAware products require a common effective dwell within each volume.")
@@ -50,6 +55,7 @@ class _ReadoutGeometry:
 @dataclass(frozen=True)
 class _Layout:
     measurement_id: str
+    sequence_name: str
     shape: tuple[int, int, int]
     axes: str
     fov_m: tuple[float, float, float]
@@ -65,6 +71,11 @@ class _Layout:
     def directions(self):
         return np.eye(3, dtype=np.float32)[["xyz".index(axis) for axis in self.axes]]
 
+    def image_counters(self, key):
+        if type(key) is not int:
+            return None, None
+        return (None, key) if self.sequence_name == "t2_map" else (key, None)
+
     def validate_keys(self, keys):
         for key in keys:
             if type(key) is int and 0 <= key < len(self.dwells_s):
@@ -72,8 +83,50 @@ class _Layout:
             if type(key) is str and key in self.maps:
                 if all(index in keys for index in range(len(self.dwells_s))):
                     continue
+                if key in _RELAXOMETRY_MAP_NAMES:
+                    raise ValueError("SNRAware relaxometry maps require all source volumes for that stage.")
                 raise ValueError("SNRAware ADC maps require all denoised source volumes.")
             raise ValueError(f"Invalid SNRAware image key for this source: {key!r}.")
+
+
+def _grouped_dwells(expected_counts, status, count, readouts):
+    if not expected_counts or any(type(expected) is not int or expected <= 0 for expected in expected_counts):
+        raise ValueError("Invalid SNRAware source volume window counts.")
+    observed_counts, finished = {}, []
+    remaining = count
+    for index, expected in enumerate(expected_counts):
+        observed = min(expected, remaining)
+        if observed:
+            observed_counts[index] = observed
+        if observed == expected:
+            finished.append(index)
+        remaining -= observed
+    if (remaining or readouts.counts != observed_counts
+            or status == "completed" and len(finished) != len(expected_counts)):
+        raise ValueError("SNRAware source ADC windows and volume metadata disagree.")
+    return tuple(readouts.dwell_s[index] for index in finished)
+
+
+def _relaxometry_dwells(sequence, series, status, count, readouts, shape):
+    times = series["times_s"]
+    counts = series["window_counts"]
+    if (series["version"] != 1 or len(times) < 3 or len(set(times)) != len(times)
+            or not np.all(np.isfinite(times)) or min(times) <= 0):
+        raise ValueError("Invalid SNRAware source relaxometry metadata.")
+    if sequence == "t1_map":
+        if series["time_kind"] != "TI" or len(counts) != len(times):
+            raise ValueError("Invalid SNRAware inversion-time metadata.")
+        return _grouped_dwells(counts, status, count, readouts)
+    mask = np.asarray(series["phase_mask"])
+    averages = series["averages"]
+    if (series["time_kind"] != "TE" or counts != [count] or readouts.counts != {None: count}
+            or mask.shape != shape[:2] or mask.dtype.kind != "b" or not mask.any()
+            or type(averages) is not int or averages < 1):
+        raise ValueError("Invalid SNRAware echo-series metadata.")
+    expected = averages * np.count_nonzero(mask)
+    if readouts.contrast_counts != dict.fromkeys(range(len(times)), expected):
+        raise ValueError("SNRAware source ADC windows and echo metadata disagree.")
+    return (readouts.dwell_s[None],) * len(times)
 
 
 def _layout(header, status, count, readouts):
@@ -100,37 +153,37 @@ def _layout(header, status, count, readouts):
         elif info.sequence_name in ("adc_map", "rapid"):
             rapid = info.sequence_name == "rapid"
             series = json.loads(strings["qa.rapid.series" if rapid else "qa.adc.series"])
-            expected_counts = [weighting["window_count"] for weighting in series["weightings"]]
-            if (series["version"] != 1 or not expected_counts
-                    or any(type(expected) is not int or expected <= 0 for expected in expected_counts)):
+            if series["version"] != 1:
                 raise ValueError("Invalid SNRAware source weighting metadata.")
             fov = tuple(series["fov_m"])
             axes, requested = series["axes"], series["requested_dwell_s"]
-            observed_counts, finished = {}, []
-            remaining = count
-            for index, expected in enumerate(expected_counts):
-                observed = min(expected, remaining)
-                if observed:
-                    observed_counts[index] = observed
-                if observed == expected:
-                    finished.append(index)
-                remaining -= observed
-            if (remaining or readouts.counts != observed_counts
-                    or status == "completed" and len(finished) != len(expected_counts)):
-                raise ValueError("SNRAware source ADC windows and weighting metadata disagree.")
-            dwells = tuple(readouts.dwell_s[index] for index in finished)
+            counts = [weighting["window_count"] for weighting in series["weightings"]]
+            dwells = _grouped_dwells(counts, status, count, readouts)
             if status == "completed":
-                if any(dwell != dwells[0] for dwell in dwells):
-                    raise ValueError("A complete SNRAware series requires a common effective dwell.")
                 maps = tuple(f"adc-{index}" for index in range(1, 13)) if rapid else ("adc",)
+        elif info.sequence_name in _RELAXOMETRY_MAP_NAMES:
+            series = json.loads(strings["qa.relaxometry.series"])
+            fov = tuple(series["fov_m"])
+            axes, requested = series["axes"], series["requested_dwell_s"]
+            dwells = _relaxometry_dwells(info.sequence_name, series, status, count, readouts, shape)
+            if status == "completed":
+                maps = (info.sequence_name,)
         else:
             raise ValueError("This sequence cannot supply SNRAware products.")
+        if status == "completed" and any(dwell != dwells[0] for dwell in dwells):
+            raise ValueError("A complete SNRAware series requires a common effective dwell.")
         if (min(shape) < 2 or not isinstance(axes, str) or sorted(axes) != list("xyz") or len(fov) != 3
                 or not np.all(np.isfinite((*fov, requested, *dwells))) or min(*fov, requested, *dwells) <= 0):
             raise ValueError("Invalid SNRAware source image geometry.")
     except (KeyError, TypeError) as error:
         raise ValueError("Missing or invalid SNRAware source image geometry.") from error
-    return _Layout(info.measurement_id, shape, axes, fov, requested, dwells, maps)
+    return _Layout(info.measurement_id, info.sequence_name, shape, axes, fov, requested, dwells, maps)
+
+
+def _product_units(key):
+    if type(key) is int:
+        return _VOLUME_UNITS
+    return "s" if key in _RELAXOMETRY_MAP_NAMES else _ADC_UNITS
 
 
 def _image_values(layout, key, data):
@@ -150,7 +203,7 @@ def _image(layout, key, values, index, source, digest, processing_method, *,
         _PRODUCT if stage is None else _STAGED_PRODUCT: [
             mrd.ImageMetaValue.Int64(key) if is_volume else mrd.ImageMetaValue.String(key),
         ],
-        _UNITS: [mrd.ImageMetaValue.String(_VOLUME_UNITS if is_volume else _ADC_UNITS)],
+        _UNITS: [mrd.ImageMetaValue.String(_product_units(key))],
         _SOURCE_ID: [mrd.ImageMetaValue.String(layout.measurement_id)],
         _SOURCE_SHA: [mrd.ImageMetaValue.String(digest)],
         _SOURCE_NAME: [mrd.ImageMetaValue.String(source)],
@@ -158,17 +211,19 @@ def _image(layout, key, values, index, source, digest, processing_method, *,
     }
     if stage is not None:
         metadata[_STAGE] = [mrd.ImageMetaValue.String(stage)]
-        description = _STAGE_LABELS[stage] if is_volume else f"{_STAGE_LABELS[stage]} ADC"
+        label = _STAGE_LABELS[stage]
+        description = label if is_volume else f"{label} {_RELAXOMETRY_MAP_NAMES.get(key, 'ADC')}"
         metadata["SeriesDescription"] = [mrd.ImageMetaValue.String(description)]
     if raw_record is not None:
         metadata[_RAW_RECORD] = [mrd.ImageMetaValue.Int64(raw_record)]
     if processing_method is not None and stage in (None, "snraware"):
         metadata[_METHOD] = [mrd.ImageMetaValue.String(processing_method)]
     directions = layout.directions()
+    source_set, contrast = layout.image_counters(key)
     return mrd.Image(
         head=mrd.ImageHeader(
             image_type=mrd.ImageType.COMPLEX if is_volume else mrd.ImageType.REAL,
-            image_index=index, set=key if is_volume else None, image_series_index=series_index,
+            image_index=index, set=source_set, contrast=contrast, image_series_index=series_index,
             field_of_view=layout.field_of_view_mm(key), position=np.zeros(3, dtype=np.float32),
             col_dir=directions[0], line_dir=directions[1], slice_dir=directions[2],
         ),
@@ -195,21 +250,20 @@ def _series_index(origin, stage, key):
 
 def _matches_geometry(layout, key, image, *, native=False):
     volume = type(key) is int
-    expected_set = key if volume else None
+    expected_set, expected_contrast = layout.image_counters(key)
     matching_set = (image.head.set == expected_set or
                     native and volume and key == 0 and len(layout.dwells_s) == 1 and image.head.set is None)
     return (image.data.shape == (1, *layout.shape)
             and image.data.dtype == np.dtype(np.complex64 if volume else np.float32)
             and image.head.image_type == (mrd.ImageType.COMPLEX if volume else mrd.ImageType.REAL)
-            and matching_set
+            and matching_set and image.head.contrast == expected_contrast
             and np.array_equal(image.head.field_of_view, layout.field_of_view_mm(key))
             and np.array_equal((image.head.col_dir, image.head.line_dir, image.head.slice_dir), layout.directions())
             and (not native or np.array_equal(image.head.position, (0, 0, 0))))
 
 
 def _native_raw_record(layout, key, values, images):
-    # A native ADC map has no standard weighting/direction field. Only a
-    # uniquely identifiable complex source volume can stand in for Raw.
+    # A uniquely identifiable complex source volume can stand in for Raw.
     if type(key) is not int:
         return None
     matches = [
@@ -224,7 +278,7 @@ def write_snraware_mrd(path: str | Path, products: Mapping[int | str, NDArray], 
                       processing_method: str | None = None,
                       raw_products: Mapping[int | str, NDArray] | None = None,
                       q_corrected_products: Mapping[int | str, NDArray] | None = None) -> Path:
-    """Atomically add available phase-preserving volume and ADC stages to a closed QA MRD."""
+    """Atomically add available SNRAware volume and map stages to a closed QA MRD."""
     staged = raw_products is not None or q_corrected_products is not None
     if staged:
         groups = {"raw": raw_products or {}, "q_corrected": q_corrected_products or {}, "snraware": products}
@@ -285,7 +339,7 @@ def _provenance(layout, image):
 
 
 def read_snraware_stages(run: MrdRun) -> dict[int | str, dict[str, NDArray]]:
-    """Read available stages in QA display order, keyed by source weighting or ADC map."""
+    """Read available stages in QA display order, keyed by source index or derived map."""
     images = [image for image in run.images if _is_archived(image)]
     if not images:
         return {}
@@ -329,10 +383,9 @@ def read_snraware_stages(run: MrdRun) -> dict[int | str, dict[str, NDArray]]:
     result = {}
     for key, stage, kind, image in keyed_images:
         provenance.add(_provenance(layout, image))
-        units = _VOLUME_UNITS if type(key) is int else _ADC_UNITS
         if (not _matches_geometry(layout, key, image)
                 or image.head.image_series_index != _series_index(origin, stage, key)
-                or _meta(image, _UNITS, mrd.ImageMetaValue.String) != units):
+                or _meta(image, _UNITS, mrd.ImageMetaValue.String) != _product_units(key)):
             raise ValueError(f"Invalid stored SNRAware image geometry or units for {key!r}.")
         result.setdefault(key, {})[kind] = image.data[0]
     if len(provenance) != 1:
