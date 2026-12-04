@@ -49,6 +49,7 @@ from snraware.mrd_storage import read_snraware_stages
 from snraware.processing import background_roi_reference, qc_view_reflections, reconstruct_relaxometry_source
 from snraware.qc_archive import read_snraware_qc
 
+from .acquisition_parameters import AcquisitionParameters, acquisition_parameters
 from .echo_train_workflows import ECHO_TRAIN_INITIAL_SUMMARY, echo_train_views
 from .external_workflows import pulseq_window_series
 from .measurement_workflows import gradient_axis_summaries, gradient_summary_trace, noise_scan_view, projection_view
@@ -97,6 +98,7 @@ class HistoryResult:
     measurement_id: str | None = None
     relaxometry: RelaxometryResult | None = None
     adc_source: AdcHistorySource | None = None
+    acquisition_parameters: AcquisitionParameters | None = None
 
 
 _SIGNALS = {"fid", "fid_raw", "spin_echo", "spin_echo_raw"}
@@ -902,7 +904,8 @@ def load_history(path: Path, map_version: int | None = None) -> HistoryResult:
     info = run.header.measurement_information
     name = (info.sequence_name if info is not None else None) or "Unknown"
     base = HistoryResult(name, run.status, scanner_profile=run.scanner_profile,
-                         measurement_id=info.measurement_id if info is not None else None)
+                         measurement_id=info.measurement_id if info is not None else None,
+                         acquisition_parameters=acquisition_parameters(run.header))
     if not run.acquisitions:
         return replace(base, detail="No complete ADC windows are available.")
     if name in _SIGNALS:

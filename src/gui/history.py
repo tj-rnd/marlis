@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 from mrd_io import inspect_mrd
 from scanner.system_settings import ScannerSettings, load_scanner_settings
 
+from .acquisition_parameters import show_acquisition_parameters
 from .history_replay import load_history, save_history_map
 from .profile_view import format_calibration_review, show_scanner_parameters
 from .profile_writeback import save_calibration
@@ -344,6 +345,8 @@ class _HistoryViewer(QDialog, ResultPlots):
         version_row.addWidget(version_label)
         version_row.addWidget(self.version_picker)
         self.version_controls.hide()
+        self.parameters_button = QPushButton("Acquisition parameters")
+        self.parameters_button.clicked.connect(self._show_parameters)
         self.baseline_button = QPushButton("Acquisition calibration")
         self.baseline_button.clicked.connect(self._show_baseline)
         self.save_button = QPushButton("Save to scanner profile")
@@ -351,6 +354,7 @@ class _HistoryViewer(QDialog, ResultPlots):
         toolbar = QHBoxLayout()
         toolbar.addWidget(self.status, 1)
         toolbar.addWidget(self.version_controls)
+        toolbar.addWidget(self.parameters_button)
         toolbar.addWidget(self.baseline_button)
         toolbar.addWidget(self.reload_button)
         actions = QHBoxLayout()
@@ -600,6 +604,7 @@ class _HistoryViewer(QDialog, ResultPlots):
         self.review.clear()
         self.calibration.clear()
         self.calibration.hide()
+        self.parameters_button.hide()
         self.baseline_button.hide()
         self.save_button.hide()
 
@@ -665,6 +670,7 @@ class _HistoryViewer(QDialog, ResultPlots):
         self.navigation.show_selected()
         if not self._charts:
             self.detail.setText(result.detail or "No complete preview is available yet.")
+        self.parameters_button.setVisible(result.acquisition_parameters is not None)
         self.baseline_button.setVisible(bool(result.scanner_profile))
         if result.status == "completed" and result.calibration_options:
             self.calibration.addItem("Select a proposal…")
@@ -827,6 +833,11 @@ class _HistoryViewer(QDialog, ResultPlots):
         else:
             self.calibration.setCurrentIndex(0)
             self.review.setText("Calibration saved to scanner profile.")
+
+    @Slot()
+    def _show_parameters(self):
+        if self._result is not None and self._result.acquisition_parameters is not None:
+            show_acquisition_parameters(self, self._result.acquisition_parameters)
 
     @Slot()
     def _show_baseline(self):
