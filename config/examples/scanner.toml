@@ -1,6 +1,7 @@
-# Copy to scanner.toml and fill in the accepted calibration for this scanner.
+
 [scanner]
-larmor_hz = 0.0
-rf_full_scale_hz = 0.0
-gradient_full_scale_t_per_m = [] # X, Y, Z in T/m per full-scale gradient output.
-shims_mt_per_m = []              # X, Y, Z in mT/m.
+larmor_hz = 1981122.0359802246
+rf_full_scale_hz = 13086.349489447208
+gradient_full_scale_t_per_m = [0.029569594336532057, 0.034901207276485165, 0.03185517608949989]
+shims_mt_per_m = [0.032161832456553664, 0.025997486907446687, -0.010209388589690463]
+
