@@ -410,7 +410,7 @@ def _cartesian(run, base, meta):
     volume = VolumeView(rec.image, rec.kspace, rec.fov_m, meta["qa.rare.read_ph1_ph2_axes"],
                         _sampling_values(effective_dwell_s(first), rec.image.shape[-1]),
                         run.status != "completed", base.sequence_name.upper(), central_b=central_b,
-                        comparison_key=0)
+                        comparison_key=0, kspace_in_mv=base.scanner_profile is not None)
     return replace(base, view=volume)
 
 

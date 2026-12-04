@@ -185,6 +185,7 @@ class VolumeView:
     field_map_scale: float = 1e6
     allow_interpolation: bool = False
     zero_fill: Callable[[int], NDArray] | None = None
+    kspace_in_mv: bool = False
 
     def slice_count(self, interpolation_factor: int = 1) -> int:
         factor = interpolation_factor if self.allow_interpolation else 1
@@ -246,7 +247,10 @@ class VolumeView:
             # Display a 60 dB range relative to the selected plane's peak.
             relative = magnitude / peak if peak else magnitude
             log_magnitude = 20 * np.log10(np.maximum(relative, 1e-3))
-            image = Image(f"K-space magnitude (dB){suffix}", "Readout index", "Phase encode 1 index",
+            title = f"K-space magnitude (dB){suffix}"
+            if self.kspace_in_mv and np.isfinite(peak) and peak > 0:
+                title += f" · 0 dB = {peak:.3g} mV"
+            image = Image(title, "Readout index", "Phase encode 1 index",
                           (-0.5, -0.5, columns, rows), log_magnitude, (-60, 0))
         else:
             width, height = (dimension * 1000 for dimension in self.fov_m[:2])

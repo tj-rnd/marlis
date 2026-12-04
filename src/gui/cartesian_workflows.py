@@ -120,7 +120,8 @@ def _run_cartesian(execution, plan, write_mrd, reconstruct_mrd, *, central_b=Non
     def view(reconstruction, dwell, *, partial):
         sampling = _sampling_values(dwell, matrix[0])
         return VolumeView(reconstruction.image, reconstruction.kspace, reconstruction.fov_m,
-                          axes, sampling, partial, label, central_b=central_b, comparison_key=0)
+                          axes, sampling, partial, label, central_b=central_b, comparison_key=0,
+                          kspace_in_mv=True)
 
     def receive(window):
         nonlocal next_update, preview_started
