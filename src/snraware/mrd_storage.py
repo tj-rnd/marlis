@@ -43,7 +43,9 @@ class _ReadoutGeometry:
         counters = window.head.idx
         key = None if counters is None else counters.set
         self.counts[key] = self.counts.get(key, 0) + 1
-        if window.head.flags & (mrd.AcquisitionFlags.IS_NOISE_MEASUREMENT | mrd.AcquisitionFlags.IS_DUMMYSCAN_DATA):
+        if window.head.flags & (mrd.AcquisitionFlags.IS_NOISE_MEASUREMENT
+                                | mrd.AcquisitionFlags.IS_DUMMYSCAN_DATA
+                                | mrd.AcquisitionFlags.IS_NAVIGATION_DATA):
             return
         contrast = None if counters is None else counters.contrast
         self.contrast_counts[contrast] = self.contrast_counts.get(contrast, 0) + 1

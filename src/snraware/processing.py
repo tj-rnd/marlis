@@ -158,6 +158,9 @@ def _volume_source(run, weighting, shape, *, allow_completed_weighting=False):
             raise ValueError("The QA MRD is missing a valid phase mask.")
         mask = (np.frombuffer(mask_text.encode("ascii"), dtype="S1") == b"1").reshape(shape[:2])
         windows = run.acquisitions
+        if info.sequence_name == "dwi":
+            navigator = mrd.AcquisitionFlags.IS_NAVIGATION_DATA
+            windows = tuple(window for window in windows if not window.head.flags & navigator)
     elif info.sequence_name in ("adc_map", "rapid") and type(weighting) is int:
         key = "qa.adc.series" if info.sequence_name == "adc_map" else "qa.rapid.series"
         metadata = json.loads(records.get(key, "{}"))

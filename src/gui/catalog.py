@@ -11,7 +11,9 @@ from sequences.dwi.adc import ADC_DEFAULT_PHASE2, DEFAULT_AMPLITUDES_MTM
 from sequences.dwi.rapid import DEFAULT_AMPLITUDES_MTM as RAPID_AMPLITUDES, DEFAULTS as RAPID_DEFAULTS
 from sequences.dwi.rapid import DIRECTIONS as RAPID_DIRECTIONS
 from sequences.dwi.diffusion_b import preparation_b_value
-from sequences.dwi.dwi import build_dwi
+from sequences.dwi.dwi import (
+    DWI_NAVIGATOR_IMAGING_ETL, build_dwi, build_dwi_navigator, plan_dwi_navigator_trs,
+)
 from sequences.dwi.dwi_echo_train import build_dwi_echo_train
 from sequences.dwi.dwi_navigator_parity import build_dwi_navigator_parity
 from sequences.fid.fid import build_fid
@@ -354,6 +356,13 @@ WORKFLOWS = (
              echo_train_duration, partial(run_echo_train, builder=build_dwi_navigator_parity), _sampling,
              nominal_b=_nominal_diffusion_b, preset_id="dwi_navigator_parity",
              preview=partial(preview_measurement, workflow="dwi_navigator_parity")),
+    Workflow("DWI navigators", "DWI Navigators",
+             (Parameter("navigators", "Enable navigator block", default=True, kind="bool"),)
+             + _cartesian_fields(build_dwi, "flip_ref_deg", "rf_ref_phase_deg", omit=("etl",)),
+             lambda values: cartesian_duration({**values, "etl": DWI_NAVIGATOR_IMAGING_ETL}),
+             partial(run_dwi, builder=build_dwi_navigator), _sampling, nominal_b=_nominal_diffusion_b,
+             snraware_default=True, preset_id="dwi_navigator_image",
+             preview=partial(preview_dwi, planner=plan_dwi_navigator_trs)),
     Workflow("T₁ Map", "Relaxometry",
              (_field("inversion_times_s", DEFAULT_INVERSION_TIMES_S),
               replace(_field("inversion_spoiler_flattop", 10e-3), label="Spoiler flat-top (ms)")) + _cartesian_fields(

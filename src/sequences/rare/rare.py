@@ -28,7 +28,7 @@ class RareTrPlan:
     definitions: Mapping[str, Any]
     _system: pp.Opts
     _phase_plan: NDArray[np.int_]
-    _append_image_tr: Callable[[pp.Sequence, int], None]
+    _append_image_tr: Callable[[pp.Sequence, int, tuple[tuple[int, int], ...]], None]
     _append_noise_tr: Callable[[pp.Sequence], None]
 
     @property
@@ -44,14 +44,22 @@ class RareTrPlan:
         """Return [ph2, ph1] lines in the order of one imaging average."""
         return self._phase_plan[self._phase_plan[..., 0] >= 0]
 
+    @property
+    def image_windows_per_shot(self) -> NDArray[np.int_]:
+        """Return the count of image windows in each shot of an average."""
+        return np.count_nonzero(self._phase_plan[..., 0] >= 0, axis=1)
+
     def build_tr(self, index: int, *, dummy: bool = False) -> pp.Sequence:
         """Build a complete TR, indexed from zero within image or dummy TRs."""
         count = self.dummy_count if dummy else self.image_count
         if (not isinstance(index, (int, np.integer)) or isinstance(index, (bool, np.bool_))
                 or not 0 <= index < count):
             raise ValueError("TR index is outside the selected range.")
+        return self._build_tr_with_tail(0 if dummy else index, ())
+
+    def _build_tr_with_tail(self, index: int, phase_steps: tuple[tuple[int, int], ...]) -> pp.Sequence:
         sequence = pp.Sequence(self._system)
-        self._append_image_tr(sequence, 0 if dummy else index)
+        self._append_image_tr(sequence, index, phase_steps)
         _check_rare_timing(sequence)
         return sequence
 
@@ -65,7 +73,7 @@ class RareTrPlan:
         self.append_noise(sequence)
         for _ in range(self.definitions["Averages"]):
             for index in range(-self.dummy_count, self.image_count):
-                self._append_image_tr(sequence, max(index, 0))
+                self._append_image_tr(sequence, max(index, 0), ())
         for name, value in self.definitions.items():
             sequence.set_definition(name, value)
         _check_rare_timing(sequence)
@@ -283,7 +291,15 @@ def _plan_cartesian_trs(
                                                flat_time=duration-2*ramp, fall_time=ramp, system=system))
         sequence.add_block(*events)
 
-    def append_image_tr(sequence, index):
+    def append_echo(sequence, refocusing, encoding, acquisition):
+        add_block(sequence, rf_time, rf=refocusing)
+        add_block(sequence, pe_duration, lobes=encoding)
+        add_block(sequence, delay_read)
+        add_block(sequence, read_duration, acquisition=acquisition, lobes=[(axes[0], read_amp)])
+        add_block(sequence, pe_duration, lobes=[(c, -a) for c, a in encoding])
+        add_block(sequence, delay_next)
+
+    def append_image_tr(sequence, index, trailing_phase_steps):
         points = plan[index]
         points = points[points[:, 0] >= 0]
         if inv is not None:
@@ -296,13 +312,25 @@ def _plan_cartesian_trs(
         for echo, (i2, i1) in enumerate(points):
             encoding = [(axes[1], phase_amplitudes[0][i1]),
                         (axes[2], phase_amplitudes[1][i2])]
-            add_block(sequence, rf_time, rf=refs[echo])
-            add_block(sequence, pe_duration, lobes=encoding)
-            add_block(sequence, delay_read)
-            add_block(sequence, read_duration, acquisition=adc, lobes=[(axes[0], read_amp)])
-            add_block(sequence, pe_duration, lobes=[(c, -a) for c, a in encoding])
-            add_block(sequence, delay_next)
-        add_block(sequence, final_delay(len(points)))
+            append_echo(sequence, refs[echo], encoding, adc)
+        if not trailing_phase_steps:
+            add_block(sequence, final_delay(len(points)))
+            return
+
+        remaining = final_delay(etl + len(trailing_phase_steps))
+        if remaining <= 1e-12:
+            raise ValueError("TR does not leave time for the navigator echo train.")
+        trailing_amplitudes = np.asarray(trailing_phase_steps) / (np.asarray(fov[1:]) * pe_effective_time)
+        peak = np.max(np.abs(trailing_amplitudes))
+        if peak > system.max_grad + pp.eps or peak / ramp > system.max_slew * (1 + pp.eps):
+            raise ValueError("Navigator phase encoding exceeds gradient or slew limits. "
+                             "Increase the phase encoding flat-top time.")
+        # Maintain the RF and readout gradient history through every imaging slot.
+        for echo in range(len(points), etl):
+            append_echo(sequence, refs[echo], (), None)
+        for amplitudes in trailing_amplitudes:
+            append_echo(sequence, refs[-1], tuple(zip(axes[1:], amplitudes, strict=True)), adc)
+        add_block(sequence, remaining)
 
     def append_noise_tr(sequence):
         add_block(sequence, tr, acquisition=noise_adc)
@@ -354,7 +382,7 @@ def reconstruct_rare(
 ) -> RareReconstruction:
     """Reconstruct the contiguous prefix of ADC windows, averaging acquired lines.
 
-    Output axes are [ph2, ph1, readout]. Noise and dummy windows are ignored.
+    Output axes are [ph2, ph1, readout]. Noise, dummy and navigator windows are ignored.
     Unreceived and unselected lines are zero. The readout FOV uses effective dwell.
     """
     n_readout, n_ph1, n_ph2 = matrix
@@ -364,7 +392,7 @@ def reconstruct_rare(
             or not np.all(np.isfinite(data))):
         raise ValueError("Supply finite complex windows in [window, readout] order.")
     if (order.ndim != 2 or order.shape != (len(data), 4) or order.dtype.kind not in "iu"
-            or not np.all(np.isin(order[:, 0], [0, 1, 2]))):
+            or not np.all(np.isin(order[:, 0], [0, 1, 2, 3, 4]))):
         raise ValueError("Supply one valid ADC mapping row per received window.")
     if (len(fov_m) != 3 or not np.all(np.isfinite((*fov_m, dwell_s, requested_dwell_s)))
             or min(*fov_m, dwell_s, requested_dwell_s) <= 0 or min(*matrix, n_averages) <= 0):

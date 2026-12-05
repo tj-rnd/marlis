@@ -55,8 +55,8 @@ def preview_rare(system: Opts, values: Values, scanner=None) -> SequencePreviewP
     return cartesian_preview(plan_rare_trs(system=system, **cartesian_parameters(values)))
 
 
-def preview_dwi(system: Opts, values: Values, scanner=None) -> SequencePreviewPlan:
-    return cartesian_preview(plan_dwi_trs(system=system, **cartesian_parameters(values)))
+def preview_dwi(system: Opts, values: Values, scanner=None, *, planner=plan_dwi_trs) -> SequencePreviewPlan:
+    return cartesian_preview(planner(system=system, **cartesian_parameters(values)))
 
 
 def run_rare(execution: Execution, values: Values) -> RunResult:
@@ -64,8 +64,8 @@ def run_rare(execution: Execution, values: Values) -> RunResult:
     return _run_cartesian(execution, plan, run_rare_mrd, reconstruct_rare_mrd)
 
 
-def run_dwi(execution: Execution, values: Values) -> RunResult:
-    plan = build_dwi(system=execution.controller.system, **cartesian_parameters(values))
+def run_dwi(execution: Execution, values: Values, *, builder=build_dwi) -> RunResult:
+    plan = builder(system=execution.controller.system, **cartesian_parameters(values))
     return _run_cartesian(execution, plan, run_dwi_mrd, reconstruct_dwi_mrd,
                           central_b=central_line_b_value(plan))
 

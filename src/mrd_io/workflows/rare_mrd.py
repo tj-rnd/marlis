@@ -13,6 +13,7 @@ from sequences.rare.rare import RarePlan, RareReconstruction, reconstruct_rare
 
 
 _PREFIX = "qa.rare."
+_NAVIGATION_FLAG = mrd.AcquisitionFlags.IS_NAVIGATION_DATA
 
 
 def run_rare_mrd(
@@ -34,6 +35,7 @@ def _run_cartesian_mrd(
     sequence_name: str,
     on_window: WindowCallback | None,
     extra_parameters: dict[str, str] | None = None,
+    has_navigators: bool = False,
 ) -> Acquisition:
     seq = plan.sequence
     definitions = seq.definitions
@@ -46,8 +48,11 @@ def _run_cartesian_mrd(
     if coordinates.shape != (3, len(plan.window_order) * n_readout):
         raise ValueError("The Pulseq ADC trajectory does not match the imaging window plan.")
     trajectories = coordinates[["xyz".index(axis) for axis in axes]].reshape(3, -1, n_readout)
-    if not np.all(np.isfinite(trajectories[:, plan.window_order[:, 0] == 2])):
+    kinds = plan.window_order[:, 0]
+    if not np.all(np.isfinite(trajectories[:, kinds == 2])):
         raise ValueError("The nominal image trajectories must be finite.")
+    if has_navigators and not np.all(np.isfinite(trajectories[:, np.isin(kinds, (3, 4))])):
+        raise ValueError("The nominal navigator trajectories must be finite.")
 
     space = mrd.EncodingSpaceType(
         matrix_size=mrd.MatrixSizeType(x=n_readout, y=n_ph1, z=n_ph2),
@@ -98,6 +103,13 @@ def _run_cartesian_mrd(
                 flags = mrd.AcquisitionFlags.IS_NOISE_MEASUREMENT
             elif kind == 1:
                 flags = mrd.AcquisitionFlags.IS_DUMMYSCAN_DATA
+            elif has_navigators and kind in (3, 4):
+                flags = _NAVIGATION_FLAG
+                if kind == 4:
+                    flags |= mrd.AcquisitionFlags.IS_DUMMYSCAN_DATA
+                # Navigator rows carry shot and navigator slot in place of phase indices.
+                counters = mrd.EncodingCounters(average=average, repetition=ph2, contrast=ph1)
+                trajectory = trajectories[:, window.index]
             else:
                 counters = mrd.EncodingCounters(
                     average=average, kspace_encode_step_1=ph1, kspace_encode_step_2=ph2,
@@ -145,8 +157,11 @@ def _reconstruct_cartesian_mrd(
     rows = []
     samples = []
     dwell = requested_dwell
+    excluded_flags = mrd.AcquisitionFlags.IS_NOISE_MEASUREMENT | mrd.AcquisitionFlags.IS_DUMMYSCAN_DATA
+    if sequence_name == "dwi":
+        excluded_flags |= _NAVIGATION_FLAG
     for adc in run.acquisitions:
-        if adc.head.flags & (mrd.AcquisitionFlags.IS_NOISE_MEASUREMENT | mrd.AcquisitionFlags.IS_DUMMYSCAN_DATA):
+        if adc.head.flags & excluded_flags:
             continue
         idx = adc.head.idx
         coordinates = (idx.average, idx.kspace_encode_step_2, idx.kspace_encode_step_1)
