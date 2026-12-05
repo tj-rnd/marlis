@@ -139,6 +139,8 @@ class Image:
     colorbar_ticks: tuple[float, ...] | None = None
     color_map: str = "viridis"
     colorbar_fit_labels: bool = False
+    sample_magnitude_mv: NDArray | None = None
+    acquired_rows: NDArray | None = None
 
 
 @dataclass(frozen=True)
@@ -186,6 +188,7 @@ class VolumeView:
     allow_interpolation: bool = False
     zero_fill: Callable[[int], NDArray] | None = None
     kspace_in_mv: bool = False
+    kspace_repetitions: NDArray | None = None
 
     def slice_count(self, interpolation_factor: int = 1) -> int:
         factor = interpolation_factor if self.allow_interpolation else 1
@@ -250,8 +253,13 @@ class VolumeView:
             title = f"K-space magnitude (dB){suffix}"
             if self.kspace_in_mv and np.isfinite(peak) and peak > 0:
                 title += f" · 0 dB = {peak:.3g} mV"
+            acquired_rows = None
+            if self.kspace_repetitions is not None:
+                acquired_rows = self.kspace_repetitions[index] > 0
             image = Image(title, "Readout index", "Phase encode 1 index",
-                          (-0.5, -0.5, columns, rows), log_magnitude, (-60, 0))
+                          (-0.5, -0.5, columns, rows), log_magnitude, (-60, 0),
+                          sample_magnitude_mv=magnitude if self.kspace_in_mv else None,
+                          acquired_rows=acquired_rows)
         else:
             width, height = (dimension * 1000 for dimension in self.fov_m[:2])
             magnitude = np.abs(self.image[index])

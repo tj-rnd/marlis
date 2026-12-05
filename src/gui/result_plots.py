@@ -1,11 +1,12 @@
 """Shared pyqtgraph rendering for live and historical result panes."""
 
 from dataclasses import replace
+from math import floor
 
 import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import QGridLayout, QPushButton, QSizePolicy, QWidget
+from PySide6.QtWidgets import QGridLayout, QPushButton, QSizePolicy, QToolTip, QWidget
 import pyqtgraph as pg
 
 
@@ -18,7 +19,9 @@ class ResultPlots:
     _comparison = None
 
     def _reset_charts(self):
-        for chart, _, _ in self._charts:
+        for chart, item, _ in self._charts:
+            if isinstance(item, _ResultImageItem):
+                item.clear_sample_hover()
             if self._comparison is None:
                 self.plots.removeWidget(chart)
             chart.hide()
@@ -199,13 +202,56 @@ def _color_map(image):
     return _GRAYSCALE if image.color_map == "grayscale" else pg.colormap.get(image.color_map)
 
 
+class _ResultImageItem(pg.ImageItem):
+    def __init__(self):
+        super().__init__(axisOrder="row-major")
+        self._hover_image = None
+        self._hover_position = None
+
+    def set_sample_hover_image(self, image):
+        self._hover_image = image if image.sample_magnitude_mv is not None else None
+        if self._hover_image is None:
+            self.clear_sample_hover()
+        elif self._hover_position is not None:
+            self._show_sample_hover(*self._hover_position)
+
+    def clear_sample_hover(self):
+        if self._hover_position is not None:
+            QToolTip.hideText()
+            self._hover_position = None
+
+    def hoverEvent(self, event):
+        super().hoverEvent(event)
+        if event.isExit():
+            self.clear_sample_hover()
+        elif self._hover_image is not None:
+            self._show_sample_hover(event.scenePos(), event.screenPos().toPoint())
+
+    def _show_sample_hover(self, scene_position, screen_position):
+        view = self.getViewBox()
+        point = self.mapFromScene(scene_position)
+        row, column = floor(point.y()), floor(point.x())
+        image = self._hover_image
+        samples = image.sample_magnitude_mv
+        if (view is None or not view.sceneBoundingRect().contains(scene_position)
+                or not (0 <= row < samples.shape[0] and 0 <= column < samples.shape[1])):
+            self.clear_sample_hover()
+            return
+        if image.acquired_rows is not None and not image.acquired_rows[row]:
+            text = "Unacquired sample"
+        else:
+            text = f"{samples[row, column]:.3g} mV"
+        QToolTip.showText(screen_position, text, self.getViewWidget())
+        self._hover_position = (scene_position, screen_position)
+
+
 def _new_image_plot(image):
     chart = pg.PlotWidget(background="w")
     chart.setAspectLocked()
     for name in ("left", "bottom"):
         chart.getAxis(name).setPen("#405a72")
         chart.getAxis(name).setTextPen("#293340")
-    item = pg.ImageItem(axisOrder="row-major")
+    item = _ResultImageItem()
     chart.addItem(item)
     bar = None
     if image.colorbar_label is not None:
@@ -251,6 +297,7 @@ def _draw_image(chart, item, bar, image, *, fit_axes=True):
         bar.setLevels(image.levels)
     item.setImage(image.magnitude, autoLevels=False, levels=image.levels)
     item.setRect(*image.extent)
+    item.set_sample_hover_image(image)
 
 
 class _ImageComparison(QWidget):
