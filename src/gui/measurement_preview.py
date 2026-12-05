@@ -5,6 +5,7 @@ import pypulseq as pp
 
 from scanner.system_settings import ScannerSettings
 from sequences.dwi.dwi_echo_train import build_dwi_echo_train
+from sequences.dwi.dwi_navigator_parity import build_dwi_navigator_parity
 from sequences.fid.fid import build_fid
 from sequences.fid.fid_raw import build_fid_raw
 from sequences.fid.find_larmor import build_find_larmor
@@ -18,6 +19,7 @@ from sequences.spin_echo.spin_echo_raw import build_spin_echo_raw
 from sequences.spin_echo_1d.gradient_efficiency_1d import build_gradient_efficiency_projection
 from sequences.spin_echo_1d.spin_echo_1d import build_spin_echo_1d
 
+from .echo_train_workflows import echo_train_parameters
 from .measurement_workflows import _gradient_axes
 from .preview_plan import PreviewSelection, SequencePreviewPlan
 from .workflows import Values
@@ -39,6 +41,11 @@ _SCAN_BUILDERS = {
     "noise_profile": (build_noise, ("fit_order",)),
 }
 _INITIAL_TRS = {"find_larmor", "spin_echo_find_larmor", "shimming", "spin_echo_shimming"}
+_ECHO_TRAIN_BUILDERS = {
+    "rare_echo_train": build_rare_echo_train,
+    "dwi_echo_train": build_dwi_echo_train,
+    "dwi_navigator_parity": build_dwi_navigator_parity,
+}
 
 
 def _without_adc(sequence: pp.Sequence) -> pp.Sequence:
@@ -123,11 +130,9 @@ def preview_measurement(system: pp.Opts, values: Values, scanner: ScannerSetting
         return _rabiflops(system, values, scanner, echo=workflow == "spin_echo_rabiflops")
     if workflow == "gradient_efficiency":
         return _gradient_efficiency(system, values)
-    if workflow in ("rare_echo_train", "dwi_echo_train"):
-        builder = build_dwi_echo_train if workflow == "dwi_echo_train" else build_rare_echo_train
-        parameters = {key: value for key, value in values.items() if key != "center_samples"}
-        return _scan_plan(system, parameters, builder, label="Echo-train TR", count_key="n_repetitions",
-                          dummy_keeps_adc=True)
+    if workflow in _ECHO_TRAIN_BUILDERS:
+        return _scan_plan(system, echo_train_parameters(values), _ECHO_TRAIN_BUILDERS[workflow],
+                          label="Echo-train TR", count_key="n_repetitions", dummy_keeps_adc=True)
 
     builder, excluded = _SCAN_BUILDERS[workflow]
     parameters = {key: value for key, value in values.items() if key not in excluded}

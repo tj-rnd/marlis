@@ -1,10 +1,14 @@
 """Build a PGSE preparation followed by a nonselective echo train."""
 
+from types import SimpleNamespace
+
 import numpy as np
 from numpy.typing import ArrayLike
 import pypulseq as pp
 
-from ..rare.rare_echo_train import INITIAL_DELAY, _build_echo_train_readout, _check_echo_train_timing
+from ..rare.rare_echo_train import (
+    INITIAL_DELAY, _EchoTrainReadout, _build_echo_train_readout, _check_echo_train_timing,
+)
 from .diffusion_b import diffusion_b_matrices, preparation_b_value
 
 
@@ -46,6 +50,30 @@ def build_dwi_echo_train(
     separation is measured from lobe start to lobe start. Prep TE is measured
     from excitation centre to preparation echo. EchoTimes includes prep TE.
     """
+    train = _build_echo_train_readout(
+        system=system, echo_spacing=echo_spacing, tr=tr, etl=etl, n_repetitions=n_repetitions,
+        n_dummies=n_dummies, n_readout=n_readout, dwell=dwell, fov_read=fov_read, read_axis=read_axis,
+        use_read_gradient=use_read_gradient, grad_ramp_time=grad_ramp_time, readout_correction_s=readout_correction_s,
+        rf_duration=rf_duration, flip_exc_deg=flip_exc_deg, flip_ref_deg=flip_ref_deg,
+        rf_exc_phase_deg=rf_exc_phase_deg, rf_ref_phase_deg=rf_ref_phase_deg, freq_offset=freq_offset,
+    )
+
+    return _assemble_dwi_echo_train(
+        system, train, diff_grad_amplitude=diff_grad_amplitude, diff_direction=diff_direction,
+        diff_flat_time=diff_flat_time, diff_ramp_time=diff_ramp_time, diff_delta=diff_delta,
+        prep_te=prep_te, flip_prep_deg=flip_prep_deg, rf_prep_phase_deg=rf_prep_phase_deg,
+    )
+
+
+def _assemble_dwi_echo_train(
+    system: pp.Opts, train: _EchoTrainReadout, *,
+    diff_grad_amplitude: float, diff_direction: ArrayLike, diff_flat_time: float,
+    diff_ramp_time: float, diff_delta: float, prep_te: float,
+    flip_prep_deg: float, rf_prep_phase_deg: float,
+    phase_encodes: tuple[tuple[SimpleNamespace, ...], ...] = (),
+    phase_rewinders: tuple[tuple[SimpleNamespace, ...], ...] = (),
+) -> pp.Sequence:
+    """Emit the shared PGSE preparation, refocusing train and nominal b-matrices."""
     direction = np.asarray(diff_direction, dtype=float)
     norm = np.linalg.norm(direction)
     if direction.shape != (3,) or not np.isfinite(norm) or norm == 0:
@@ -57,16 +85,14 @@ def build_dwi_echo_train(
             or min(diff_ramp_time, diff_delta, prep_te) <= 0):
         raise ValueError("Invalid diffusion amplitude, timing or preparation RF settings.")
 
-    train = _build_echo_train_readout(
-        system=system, echo_spacing=echo_spacing, tr=tr, etl=etl, n_repetitions=n_repetitions,
-        n_dummies=n_dummies, n_readout=n_readout, dwell=dwell, fov_read=fov_read, read_axis=read_axis,
-        use_read_gradient=use_read_gradient, grad_ramp_time=grad_ramp_time, readout_correction_s=readout_correction_s,
-        rf_duration=rf_duration, flip_exc_deg=flip_exc_deg, flip_ref_deg=flip_ref_deg,
-        rf_exc_phase_deg=rf_exc_phase_deg, rf_ref_phase_deg=rf_ref_phase_deg, freq_offset=freq_offset,
-    )
+    params = train.definitions
+    rf_duration = params["RFDuration"]
+    echo_spacing = params["EchoSpacing"]
+    etl = params["ETL"]
+    tr = params["TR"]
     preparation = pp.make_block_pulse(
         np.deg2rad(flip_prep_deg), duration=rf_duration, delay=system.rf_dead_time,
-        phase_offset=np.deg2rad(rf_prep_phase_deg), freq_offset=freq_offset,
+        phase_offset=np.deg2rad(rf_prep_phase_deg), freq_offset=params["FrequencyOffsetHz"],
         use="refocusing", system=system,
     )
     lobe_duration = diff_flat_time + 2 * diff_ramp_time
@@ -94,8 +120,12 @@ def build_dwi_echo_train(
     if min(*waits, first_wait, last_wait) < 0:
         raise ValueError("Diffusion timing, preparation TE, echo spacing or TR is infeasible.")
 
+    final_rewinders = phase_rewinders[-1] if phase_rewinders else ()
+    if final_rewinders and pp.calc_duration(*final_rewinders) > last_wait + pp.eps:
+        raise ValueError("TR does not leave enough time for the final phase rewinder.")
+
     sequence = pp.Sequence(system)
-    for _ in range(n_dummies + n_repetitions):
+    for _ in range(params["Dummies"] + params["Repetitions"]):
         sequence.add_block(pp.make_delay(INITIAL_DELAY))
         sequence.add_block(train.excitation)
         sequence.add_block(pp.make_delay(waits[0]))
@@ -107,8 +137,8 @@ def build_dwi_echo_train(
         sequence.add_block(pp.make_delay(waits[3]))
         sequence.add_block(train.prephaser)
         sequence.add_block(pp.make_delay(first_wait))
-        train.append_echoes(sequence)
-        sequence.add_block(pp.make_delay(last_wait))
+        train.append_echoes(sequence, phase_encodes=phase_encodes, phase_rewinders=phase_rewinders)
+        sequence.add_block(pp.make_delay(last_wait), *final_rewinders)
     _check_echo_train_timing(sequence)
 
     echo_times = prep_te + np.arange(1, etl + 1) * echo_spacing

@@ -16,9 +16,23 @@ from control_system.interface import AdcWindow, Controller, WindowCallback
 from mrd_io import MrdRun, MrdWriter, effective_dwell_s, read_mrd
 
 
-_NAMES = ("rare_echo_train", "dwi_echo_train")
+_NAVIGATOR_NAME = "dwi_navigator_parity"
+_DWI_NAMES = ("dwi_echo_train", _NAVIGATOR_NAME)
+_NAMES = ("rare_echo_train", *_DWI_NAMES)
 _METADATA = "qa.echo_train.v1"
 _DUMMY = mrd.AcquisitionFlags.IS_DUMMYSCAN_DATA
+
+
+@dataclass(frozen=True)
+class NavigatorParitySchedule:
+    """Phase encoding in (phase 1, phase 2) order for each acquired echo."""
+
+    imaging_echo_count: int
+    phase_encoding_steps: NDArray[np.int_]
+    phase_encoding_cycles_per_m: NDArray[np.float64]
+    phase_encoding_axes: str
+    phase_encoding_fov_m: tuple[float, float]
+    swap_navigator_pairs: bool
 
 
 @dataclass(frozen=True)
@@ -31,6 +45,33 @@ class EchoTrainResult:
     center_samples: int
     status: Literal["completed", "failed", "unclosed"]
     b_trace_s_per_mm2: NDArray[np.float64] | None
+    navigator_parity: NavigatorParitySchedule | None = None
+
+
+def _navigator_schedule(metadata: dict, echoes: int) -> NavigatorParitySchedule:
+    imaging_echo_count = metadata["imaging_echo_count"]
+    axes = metadata["phase_encoding_axes"]
+    swapped = metadata["swap_navigator_pairs"]
+    steps = np.asarray(metadata["phase_encoding_steps"])
+    cycles = np.asarray(metadata["phase_encoding_cycles_per_m"], dtype=float)
+    fov = np.asarray(metadata["phase_encoding_fov_m"], dtype=float)
+    if (type(echoes) is not int or echoes != 18
+            or type(imaging_echo_count) is not int or imaging_echo_count != 10
+            or type(axes) is not str or len(axes) != 2 or len(set(axes)) != 2 or not set(axes) <= set("xyz")
+            or type(swapped) is not bool
+            or steps.shape != (echoes, 2) or not np.issubdtype(steps.dtype, np.integer)
+            or cycles.shape != (echoes, 2) or not np.all(np.isfinite(cycles))
+            or fov.shape != (2,) or not np.all(np.isfinite(fov)) or np.any(fov <= 0)):
+        raise ValueError("Invalid navigator parity schedule.")
+    first, second = ((0, 1), (1, 0)) if swapped else ((1, 0), (0, 1))
+    expected = np.repeat(((0, 0), first, second, (0, 0)), 2, axis=0)
+    if not np.array_equal(steps[imaging_echo_count:], expected) or not np.allclose(cycles, steps / fov):
+        raise ValueError("Navigator phase encoding does not match the saved schedule.")
+    steps = steps.astype(np.int_, copy=False)
+    steps.setflags(write=False)
+    cycles.setflags(write=False)
+    return NavigatorParitySchedule(imaging_echo_count, steps, cycles, axes,
+                                   (float(fov[0]), float(fov[1])), swapped)
 
 
 def run_echo_train_mrd(
@@ -41,7 +82,7 @@ def run_echo_train_mrd(
     definitions = sequence.definitions
     name = definitions.get("Name")
     if name not in _NAMES:
-        raise ValueError("Supply a RARE or DWI echo-train sequence.")
+        raise ValueError("Supply a RARE, DWI or navigator parity echo-train sequence.")
     echoes = int(definitions["ETL"])
     repetitions = int(definitions["Repetitions"])
     dummies = int(definitions["Dummies"])
@@ -59,12 +100,23 @@ def run_echo_train_mrd(
         "echo_times_s": echo_times.tolist(),
         "requested_dwell_s": float(definitions["DwellTime"]),
     }
-    if name == "dwi_echo_train":
+    if name in _DWI_NAMES:
         metadata.update(
             b_trace_s_per_mm2=np.asarray(definitions["BTrace_s_per_mm2"], dtype=float).tolist(),
             b_matrix_s_per_mm2=np.asarray(definitions["BMatrix_s_per_mm2"], dtype=float).reshape(echoes, 3, 3).tolist(),
             preparation_b_s_per_mm2=float(definitions["PreparationB_s_per_mm2"]),
         )
+    if name == _NAVIGATOR_NAME:
+        navigator_metadata = {
+            "imaging_echo_count": int(definitions["ImagingEchoCount"]),
+            "phase_encoding_steps": np.asarray(definitions["PhaseEncodingSteps"]).reshape(echoes, 2).tolist(),
+            "phase_encoding_cycles_per_m": np.asarray(definitions["PhaseEncodingCyclesPerM"]).reshape(echoes, 2).tolist(),
+            "phase_encoding_axes": definitions["PhaseEncodingAxes"],
+            "phase_encoding_fov_m": np.asarray(definitions["PhaseEncodingFOV"]).tolist(),
+            "swap_navigator_pairs": bool(definitions["SwapNavigatorPairs"]),
+        }
+        _navigator_schedule(navigator_metadata, echoes)
+        metadata["navigator_parity"] = navigator_metadata
     header = mrd.Header(
         measurement_information=mrd.MeasurementInformationType(
             measurement_id=str(uuid4()), sequence_name=name,
@@ -116,7 +168,9 @@ def read_echo_train_mrd(path: str | Path | MrdRun) -> EchoTrainResult:
         )
         echo_times = np.asarray(metadata["echo_times_s"], dtype=float)
         b_trace = (np.asarray(metadata["b_trace_s_per_mm2"], dtype=float)
-                   if info.sequence_name == "dwi_echo_train" else None)
+                   if info.sequence_name in _DWI_NAMES else None)
+        navigator_parity = (_navigator_schedule(metadata["navigator_parity"], echoes)
+                            if info.sequence_name == _NAVIGATOR_NAME else None)
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError("Invalid echo-train MRD metadata.") from error
     if (any(type(value) is not int for value in (echoes, repetitions, dummies, readout, center_samples))
@@ -146,4 +200,4 @@ def read_echo_train_mrd(path: str | Path | MrdRun) -> EchoTrainResult:
     stop = count // echoes * echoes
     windows = [adc.data[0] for adc in run.acquisitions[start:stop]]
     data = np.asarray(windows, dtype=np.complex64).reshape(-1, echoes, readout)
-    return EchoTrainResult(data, dwell, echo_times, center_samples, run.status, b_trace)
+    return EchoTrainResult(data, dwell, echo_times, center_samples, run.status, b_trace, navigator_parity)

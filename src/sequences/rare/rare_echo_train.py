@@ -24,12 +24,18 @@ class _EchoTrainReadout:
     wait_after_adc: float
     definitions: dict
 
-    def append_echoes(self, sequence: pp.Sequence) -> None:
+    def append_echoes(
+        self, sequence: pp.Sequence, *,
+        phase_encodes: tuple[tuple[SimpleNamespace, ...], ...] = (),
+        phase_rewinders: tuple[tuple[SimpleNamespace, ...], ...] = (),
+    ) -> None:
         for index, pulse in enumerate(self.refocusing):
             if index:
-                sequence.add_block(pp.make_delay(self.wait_after_adc))
+                between_echoes = phase_rewinders[index - 1] if phase_rewinders else ()
+                sequence.add_block(pp.make_delay(self.wait_after_adc), *between_echoes)
             sequence.add_block(pulse)
-            sequence.add_block(pp.make_delay(self.wait_before_adc))
+            before_adc = phase_encodes[index] if phase_encodes else ()
+            sequence.add_block(pp.make_delay(self.wait_before_adc), *before_adc)
             sequence.add_block(self.readout, self.adc)
 
 

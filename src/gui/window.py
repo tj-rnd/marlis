@@ -808,7 +808,7 @@ class MainWindow(QMainWindow, ResultPlots):
                     text = None
             text = text if isinstance(text, str) else parameter.initial_text()
             is_path = parameter.kind in ("seq_file", "directory")
-            if parameter.key == "start_from_zero":
+            if parameter.key in ("start_from_zero", "swap_navigator_pairs"):
                 field = QCheckBox()
                 field.setAccessibleName(parameter.label)
                 _set_form_field_text(field, text)

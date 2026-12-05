@@ -1,4 +1,4 @@
-"""Analyze repeated echo trains using the ADC center of each echo."""
+"""Analyze repeated echo trains and matched navigator readouts."""
 
 from dataclasses import dataclass
 
@@ -14,6 +14,41 @@ class EchoTrainAnalysis:
     phase_deg: NDArray[np.floating]
     center_magnitude: NDArray[np.floating]
     center_phase_deg: NDArray[np.floating]
+
+
+@dataclass(frozen=True)
+class NavigatorParityAnalysis:
+    odd_echo_numbers: NDArray[np.int_]
+    phase_deg: NDArray[np.float64]
+    coherence: NDArray[np.float64]
+
+
+def analyze_navigator_parity(data: ArrayLike, *, imaging_echo_count: int) -> NavigatorParityAnalysis:
+    """Measure even minus odd phase of adjacent, equally encoded navigator echoes.
+
+    The angle of the full-ADC complex inner product estimates a single phase
+    per pair. Its normalized magnitude measures how well one complex factor
+    relates the two profiles. Both outputs are indexed by repetition and pair.
+    """
+    samples = np.asarray(data)
+    if (samples.ndim != 3 or 0 in samples.shape or not np.iscomplexobj(samples)
+            or not np.all(np.isfinite(samples))):
+        raise ValueError("Navigator data must be finite and complex with axes [repetition, echo, sample].")
+    echoes = samples.shape[1]
+    if (type(imaging_echo_count) is not int or imaging_echo_count < 0 or imaging_echo_count % 2
+            or imaging_echo_count >= echoes or (echoes - imaging_echo_count) % 2):
+        raise ValueError("Navigator echoes must be complete adjacent odd–even pairs.")
+    odd = samples[:, imaging_echo_count::2].astype(np.complex128)
+    even = samples[:, imaging_echo_count + 1::2].astype(np.complex128)
+    cross = np.sum(even * odd.conj(), axis=-1)
+    norm = np.linalg.norm(odd, axis=-1) * np.linalg.norm(even, axis=-1)
+    coherence = np.full(norm.shape, np.nan)
+    np.divide(np.abs(cross), norm, out=coherence, where=norm > 0)
+    return NavigatorParityAnalysis(
+        odd_echo_numbers=np.arange(imaging_echo_count + 1, echoes, 2),
+        phase_deg=np.where(np.abs(cross) > 0, np.angle(cross, deg=True), np.nan),
+        coherence=np.minimum(coherence, 1.0),
+    )
 
 
 def analyze_echo_train(
