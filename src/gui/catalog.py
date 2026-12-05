@@ -350,7 +350,6 @@ WORKFLOWS = (
              run_rapid, _sampling, indexed_results=True, nominal_b=_nominal_diffusion_b,
              acquisition_count=_rapid_acquisitions, calibration=True, qa=True, snraware_default=False, preset_id="rapid",
              preview=preview_rapid),
-    replace(_DWI_ECHO_TRAIN, family="DWI Navigators", preset_id="dwi_echo_train_navigators"),
     Workflow("DWI navigator parity test", "DWI Navigators", _echo_train_fields(build_dwi_navigator_parity),
              echo_train_duration, partial(run_echo_train, builder=build_dwi_navigator_parity), _sampling,
              nominal_b=_nominal_diffusion_b, preset_id="dwi_navigator_parity",
@@ -410,3 +409,5 @@ WORKFLOWS = (
 )
 
 PRESET_WORKFLOWS = {workflow.preset_id: workflow for workflow in WORKFLOWS}
+# Resolve saved presets and MRD inputs from the former duplicate catalog entry.
+PRESET_WORKFLOWS["dwi_echo_train_navigators"] = _DWI_ECHO_TRAIN

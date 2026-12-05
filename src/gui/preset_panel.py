@@ -143,9 +143,11 @@ class SavedPresets(QWidget):
         previous = self.selected
         wanted = preferred_name or (previous.preset.name if previous is not None else None)
         presets, self._load_errors = load_presets(self._directory)
+        workflow_ids = {key for key, workflow in self._workflows.items() if workflow.preset_id == workflow_id}
+        workflow_ids.add(workflow_id)
         prepared = [
             prepare_preset(preset, self._workflows, self._project_directory)
-            for preset in presets if preset.workflow_id == workflow_id
+            for preset in presets if preset.workflow_id in workflow_ids
         ]
 
         with QSignalBlocker(self.items):
