@@ -44,6 +44,10 @@ def run_shimming_mrd(
     if search is None:
         raise ValueError("Supply a sequence from a supported shimming builder.")
     metric_settings = {"peak_width_hz": peak_width_hz} if sequence_name == "shimming" else {}
+    rf_metadata = {}
+    if "RFRefocusingDuration" in sequence.definitions:
+        rf_metadata["excitation_duration_s"] = sequence.definitions["RFDuration"]
+        rf_metadata["refocusing_duration_s"] = sequence.definitions["RFRefocusingDuration"]
     scans = int(sequence.definitions["Scans"])
     samples = int(sequence.definitions["ReadoutSamples"])
     header = mrd.Header(
@@ -58,7 +62,7 @@ def run_shimming_mrd(
             ],
             user_parameter_double=[
                 *(mrd.UserParameterDoubleType(name=_PREFIX + key, value=value)
-                  for key, value in metric_settings.items()),
+                  for key, value in (metric_settings | rf_metadata).items()),
                 mrd.UserParameterDoubleType(
                     name=_PREFIX + "requested_dwell_s", value=sequence.definitions["DwellTime"],
                 ),

@@ -38,6 +38,10 @@ def run_spin_echo_rabiflops_mrd(
         mrd.UserParameterDoubleType(name=_PREFIX + field, value=definitions[key])
         for field, key in (("duration_s", "RFDuration"), ("refocusing_ratio", "RefocusingRatio"))
     ]
+    if "RFRefocusingDuration" in definitions:
+        doubles.append(mrd.UserParameterDoubleType(
+            name=_PREFIX + "refocusing_duration_s", value=definitions["RFRefocusingDuration"],
+        ))
     doubles.extend(mrd.UserParameterDoubleType(name=f"{_AMPLITUDE}{i}", value=value)
                    for i, value in enumerate(percentages))
     header = mrd.Header(
@@ -100,4 +104,7 @@ def analyze_spin_echo_rabiflops_mrd(path: str | Path | MrdRun) -> EchoRabiflopsA
                 or effective_dwell_s(adc) != dwell):
             raise ValueError("Inconsistent Spin Echo Rabiflops window metadata.")
     windows = np.stack([adc.data[0] for adc in run.acquisitions]).reshape(count, scans, samples)
-    return analyze_rabiflops_se(windows, percentages, rf_duration=duration, refocusing_ratio=ratio)
+    return analyze_rabiflops_se(
+        windows, percentages, rf_duration=duration, refocusing_ratio=ratio,
+        refocusing_duration=doubles.get(_PREFIX + "refocusing_duration_s"),
+    )

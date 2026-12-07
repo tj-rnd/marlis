@@ -15,6 +15,7 @@ def build_spin_echo_1d(
     fov: float = 0.2,
     axis: str = "z",
     rf_duration: float = 200e-6,
+    double_refocus_duration: bool = False,
     flip_exc_deg: float = 90.0,
     flip_ref_deg: float = 180.0,
     grad_ramp_time: float = 500e-6,
@@ -30,6 +31,7 @@ def build_spin_echo_1d(
 
     Times are in seconds, FOV in metres and angles in degrees. The
     readout timing correction extends the plateau before ADC.
+    Doubling the refocusing pulse preserves its angle and center at TE/2.
     Hardware gradient latency compensation belongs to the controller.
     """
     for name, count in (("n_readout", n_readout), ("n_scans", n_scans)):
@@ -45,13 +47,16 @@ def build_spin_echo_1d(
     if not np.isclose(steps, round(steps), rtol=0, atol=1e-6):
         raise ValueError("RF duration must fit the RF raster.")
 
+    if not isinstance(double_refocus_duration, (bool, np.bool_)):
+        raise ValueError("Double refocusing duration must be a Boolean.")
+    refocusing_duration = 2 * rf_duration if double_refocus_duration else rf_duration
     excitation = pp.make_block_pulse(
         np.deg2rad(flip_exc_deg), duration=rf_duration, delay=system.rf_dead_time,
         freq_offset=freq_offset, phase_offset=np.deg2rad(tx_exc_phase_deg),
         system=system, use="excitation",
     )
     refocusing = pp.make_block_pulse(
-        np.deg2rad(flip_ref_deg), duration=rf_duration, delay=system.rf_dead_time,
+        np.deg2rad(flip_ref_deg), duration=refocusing_duration, delay=system.rf_dead_time,
         freq_offset=freq_offset, phase_offset=np.deg2rad(tx_ref_phase_deg),
         system=system, use="refocusing",
     )
@@ -72,13 +77,15 @@ def build_spin_echo_1d(
 
     exc_duration, ref_duration = pp.calc_duration(excitation), pp.calc_duration(refocusing)
     exc_center = excitation.delay + rf_duration / 2
-    ref_center = refocusing.delay + rf_duration / 2
+    ref_center = refocusing.delay + refocusing_duration / 2
     pre_duration = pp.calc_duration(pre)
     delay_ref = te / 2 + exc_center - exc_duration - pre_duration - ref_center
     delay_read = te / 2 + ref_center - ref_duration - adc.delay - acquisition_time / 2
     shot_duration = exc_duration + pre_duration + delay_ref + ref_duration + delay_read + pp.calc_duration(read, adc)
     delay_tr = tr - shot_duration
     if min(delay_ref, delay_read, delay_tr) < 0:
+        if double_refocus_duration and min(delay_ref, delay_read) < 0:
+            raise ValueError("TE is too short for double refocusing duration. Increase TE or shorten RF duration.")
         raise ValueError("TE/TR too short for RF, gradients and ADC.")
 
     sequence = pp.Sequence(system)
@@ -99,6 +106,9 @@ def build_spin_echo_1d(
         "PrephaserArea": pre.area, "GradientRampTime": ramp,
     }.items():
         sequence.set_definition(name, value)
+    if double_refocus_duration:
+        sequence.set_definition("RFDuration", rf_duration)
+        sequence.set_definition("RFRefocusingDuration", refocusing_duration)
     valid, errors = sequence.check_timing()
     if not valid:
         raise ValueError(f"Pulseq timing check failed: {errors}")

@@ -13,7 +13,9 @@ from pypulseq import Sequence
 from acquisition_run import MrdOutput, run_acquisition
 from control_system.interface import AdcWindow, Controller, WindowCallback
 from mrd_io import MrdRun, MrdWriter, effective_dwell_s, read_mrd
-from sequences.spin_echo_1d.gradient_efficiency_1d import phantom_lengths_xyz, run_gradient_efficiency_calibration
+from sequences.spin_echo_1d.gradient_efficiency_1d import (
+    GRADIENT_EFFICIENCY_RF_DURATION_S, phantom_lengths_xyz, run_gradient_efficiency_calibration,
+)
 from sequences.spin_echo_1d.spin_echo_1d import Projection1D, analyze_spin_echo_1d
 
 
@@ -46,9 +48,13 @@ def run_spin_echo_1d_mrd(
     definitions = sequence.definitions
     if definitions.get("Name") != "spin_echo_1d":
         raise ValueError("Supply a sequence from build_spin_echo_1d.")
+    doubles = {"fov_m": definitions["FOV"], "requested_dwell_s": definitions["DwellTime"]}
+    if "RFRefocusingDuration" in definitions:
+        doubles["excitation_duration_s"] = definitions["RFDuration"]
+        doubles["refocusing_duration_s"] = definitions["RFRefocusingDuration"]
     header = _header(
         "spin_echo_1d",
-        doubles={"fov_m": definitions["FOV"], "requested_dwell_s": definitions["DwellTime"]},
+        doubles=doubles,
         strings={"axis": definitions["Axis"]},
     )
     header.sequence_parameters = mrd.SequenceParametersType(
@@ -120,10 +126,14 @@ def run_gradient_efficiency_mrd(
     lengths_metadata = {f"known_length_{axis}_m": value for axis, value in zip("xyz", lengths_xyz, strict=True)}
     if len(set(lengths_xyz)) == 1:
         lengths_metadata["known_length_m"] = lengths_xyz[0]
+    rf_metadata = {}
+    if sequence_parameters.get("double_refocus_duration", False):
+        duration = sequence_parameters.get("rf_duration", GRADIENT_EFFICIENCY_RF_DURATION_S)
+        rf_metadata = {"excitation_duration_s": duration, "refocusing_duration_s": 2 * duration}
     header = _header(
         "gradient_efficiency",
         doubles={
-            "fov_m": fov_m, **lengths_metadata,
+            "fov_m": fov_m, **lengths_metadata, **rf_metadata,
             "threshold_fraction": threshold_fraction, "noise_sigma": noise_sigma,
             "requested_dwell_s": sequence_parameters.get("dwell", 50e-6),
             **{f"initial_{axis}_t_per_m": value

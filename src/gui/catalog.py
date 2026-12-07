@@ -79,6 +79,8 @@ _UNITS = {
     "spoiler_duration_s": ("Spoiler duration (ms)", 1e-3),
     "prep_te": ("Preparation TE (ms)", 1e-3),
     "rf_duration": ("RF duration (µs)", 1e-6),
+    "rf_ref_duration_s": ("Refocusing duration (µs)", 1e-6),
+    "double_refocus_duration": ("Double refocus duration", 1),
     "acq_delay": ("Acquisition delay (ms)", 1e-3),
     "dwell": ("Dwell (µs)", 1e-6),
     "delay_a_s": ("RF to sample A (µs)", 1e-6),
@@ -123,7 +125,8 @@ _UNITS = {
 }
 _MINIMUM = {"n_dummies": 0, "n_noise": 0, "exclude_last": 0, "n_amplitudes": 2, "fit_order": 0,
             "inversion_spoiler_flattop": 0}
-_POSITIVE = {"tr", "te", "dwell", "rf_duration", "refocusing_ratio", "integration_width_hz", "phase_width_hz",
+_POSITIVE = {"tr", "te", "dwell", "rf_duration", "rf_ref_duration_s", "refocusing_ratio",
+             "integration_width_hz", "phase_width_hz",
              "start_percent", "end_percent", "known_length_m", "spoiler_cycles", "spoiler_duration_s"}
 
 
@@ -168,6 +171,10 @@ def _fields(*builders, include=None, omit=(), overrides=None):
 
 
 _ECHO = _fields(build_spin_echo)
+_ECHO_RAW = tuple(
+    replace(field, label="Excitation duration (µs)") if field.key == "rf_duration" else field
+    for field in _fields(build_spin_echo_raw, overrides={"rf_ref_duration_s": 800e-6})
+)
 _COUNT = Parameter("n_acquisitions", "Acquisitions", minimum=2, integer=True,
                    default=signature(run_find_larmor).parameters["n_acquisitions"].default)
 _SEARCH_NAMES = ("start_range_mt_per_m", "end_range_mt_per_m", "range_factor")
@@ -309,7 +316,7 @@ WORKFLOWS = (
              partial(run_rabiflops, echo=True), _sampling, calibration=True, indexed_results=True,
              preference_name="Rabiflops (spin echo)", preset_id="spin_echo_rabiflops",
              preview=partial(preview_measurement, workflow="spin_echo_rabiflops"), preview_needs_scanner=True),
-    Workflow("Raw spin echo", "Spin Echo", _fields(build_spin_echo, build_spin_echo_raw, omit=("flip_exc_deg", "flip_ref_deg")),
+    Workflow("Raw spin echo", "Spin Echo", _ECHO_RAW,
              _duration, partial(_run_single, builder=build_spin_echo_raw, echo=True), _sampling,
              preset_id="spin_echo_raw", preview=partial(preview_measurement, workflow="spin_echo_raw")),
     Workflow("Spin echo projection", "Spin Echo 1D", _fields(build_spin_echo_1d), _scans_duration,

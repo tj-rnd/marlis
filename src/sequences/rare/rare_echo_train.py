@@ -19,6 +19,7 @@ class _EchoTrainReadout:
     adc: SimpleNamespace
     readout: SimpleNamespace
     rf_center: float
+    refocusing_center: float
     readout_tail: float
     wait_before_adc: float
     wait_after_adc: float
@@ -42,7 +43,7 @@ class _EchoTrainReadout:
 def _build_echo_train_readout(
     *, system, echo_spacing, tr, etl, n_repetitions, n_dummies, n_readout, dwell,
     fov_read, read_axis, use_read_gradient, grad_ramp_time, readout_correction_s, rf_duration,
-    flip_exc_deg, flip_ref_deg, rf_exc_phase_deg, rf_ref_phase_deg, freq_offset,
+    double_refocus_duration, flip_exc_deg, flip_ref_deg, rf_exc_phase_deg, rf_ref_phase_deg, freq_offset,
 ) -> _EchoTrainReadout:
     for name, count, minimum in (("etl", etl, 1), ("n_repetitions", n_repetitions, 1),
                                   ("n_dummies", n_dummies, 0), ("n_readout", n_readout, 1)):
@@ -55,6 +56,9 @@ def _build_echo_train_readout(
     if (not np.all(np.isfinite((*positive, readout_correction_s, flip_exc_deg, rf_exc_phase_deg, freq_offset)))
             or min(positive) <= 0 or readout_correction_s < 0):
         raise ValueError("Invalid readout timing, FOV or RF settings.")
+    if not isinstance(double_refocus_duration, (bool, np.bool_)):
+        raise ValueError("Double refocus duration must be a Boolean.")
+    refocusing_duration = 2 * rf_duration if double_refocus_duration else rf_duration
     angles = np.asarray(flip_ref_deg, dtype=float)
     phases = np.asarray(rf_ref_phase_deg, dtype=float)
     for name, values in (("flip_ref_deg", angles), ("rf_ref_phase_deg", phases)):
@@ -70,7 +74,7 @@ def _build_echo_train_readout(
     )
     refocusing = tuple(
         pp.make_block_pulse(
-            np.deg2rad(angle), duration=rf_duration, delay=system.rf_dead_time,
+            np.deg2rad(angle), duration=refocusing_duration, delay=system.rf_dead_time,
             phase_offset=np.deg2rad(phase), freq_offset=freq_offset,
             use="refocusing", system=system,
         )
@@ -98,22 +102,28 @@ def _build_echo_train_readout(
         readout = pp.make_delay(readout_flat + 2 * grad_ramp_time)
 
     rf_center = excitation.delay + rf_duration / 2
+    refocusing_center = refocusing[0].delay + refocusing_duration / 2
     adc_center = adc.delay + acquisition_time / 2
     readout_tail = pp.calc_duration(readout, adc) - adc_center
-    wait_before_adc = echo_spacing / 2 + rf_center - pp.calc_duration(excitation) - adc_center
-    wait_after_adc = echo_spacing / 2 - readout_tail - rf_center
+    wait_before_adc = echo_spacing / 2 + refocusing_center - pp.calc_duration(refocusing[0]) - adc_center
+    wait_after_adc = echo_spacing / 2 - readout_tail - refocusing_center
     if min(wait_before_adc, wait_after_adc) < 0:
         raise ValueError("Echo spacing is too short for the RF and readout events.")
 
+    definitions = dict(
+        TR=tr, EchoSpacing=echo_spacing, ETL=etl, Repetitions=n_repetitions,
+        Dummies=n_dummies, ReadoutSamples=n_readout, DwellTime=dwell, FOVRead=fov_read,
+        ReadAxis=read_axis, UseReadGradient=int(use_read_gradient), InitialDelay=INITIAL_DELAY,
+        GradientRampTime=grad_ramp_time, ReadoutCorrectionTime=readout_correction_s, RFDuration=rf_duration,
+        FlipExcDeg=flip_exc_deg, FlipRefDeg=angles, RFExcPhaseDeg=rf_exc_phase_deg,
+        RFRefPhaseDeg=phases, FrequencyOffsetHz=freq_offset,
+    )
+    if double_refocus_duration:
+        definitions["RFRefocusingDuration"] = refocusing_duration
+
     return _EchoTrainReadout(
-        excitation, prephaser, refocusing, adc, readout, rf_center, readout_tail,
-        wait_before_adc, wait_after_adc,
-        dict(TR=tr, EchoSpacing=echo_spacing, ETL=etl, Repetitions=n_repetitions,
-             Dummies=n_dummies, ReadoutSamples=n_readout, DwellTime=dwell, FOVRead=fov_read,
-             ReadAxis=read_axis, UseReadGradient=int(use_read_gradient), InitialDelay=INITIAL_DELAY,
-             GradientRampTime=grad_ramp_time, ReadoutCorrectionTime=readout_correction_s, RFDuration=rf_duration,
-             FlipExcDeg=flip_exc_deg, FlipRefDeg=angles, RFExcPhaseDeg=rf_exc_phase_deg,
-             RFRefPhaseDeg=phases, FrequencyOffsetHz=freq_offset),
+        excitation, prephaser, refocusing, adc, readout, rf_center, refocusing_center,
+        readout_tail, wait_before_adc, wait_after_adc, definitions,
     )
 
 
@@ -139,6 +149,7 @@ def build_rare_echo_train(
     grad_ramp_time: float = 400e-6,
     readout_correction_s: float = 200e-6,
     rf_duration: float = 200e-6,
+    double_refocus_duration: bool = False,
     flip_exc_deg: float = 90.0,
     flip_ref_deg: ArrayLike = 180.0,
     rf_exc_phase_deg: float = 0.0,
@@ -149,16 +160,19 @@ def build_rare_echo_train(
 
     Times are in seconds, FOV in metres, RF frequency offset in Hz and RF
     angles in degrees. Echo times are relative to the excitation centre.
+    Doubling the refocusing pulse duration leaves its centre and flip angle fixed.
     Disabling the read gradient preserves the RF and ADC timing.
     """
     train = _build_echo_train_readout(
         system=system, echo_spacing=echo_spacing, tr=tr, etl=etl, n_repetitions=n_repetitions,
         n_dummies=n_dummies, n_readout=n_readout, dwell=dwell, fov_read=fov_read, read_axis=read_axis,
         use_read_gradient=use_read_gradient, grad_ramp_time=grad_ramp_time, readout_correction_s=readout_correction_s,
-        rf_duration=rf_duration, flip_exc_deg=flip_exc_deg, flip_ref_deg=flip_ref_deg,
+        rf_duration=rf_duration, double_refocus_duration=double_refocus_duration,
+        flip_exc_deg=flip_exc_deg, flip_ref_deg=flip_ref_deg,
         rf_exc_phase_deg=rf_exc_phase_deg, rf_ref_phase_deg=rf_ref_phase_deg, freq_offset=freq_offset,
     )
     first_wait = echo_spacing / 2 - pp.calc_duration(train.prephaser) - pp.calc_duration(train.excitation)
+    first_wait += train.rf_center - train.refocusing_center
     last_wait = tr - (INITIAL_DELAY + train.rf_center + etl * echo_spacing + train.readout_tail)
     if min(first_wait, last_wait) < 0:
         raise ValueError("Echo spacing or TR is too short for the RARE echo train.")

@@ -8,9 +8,13 @@ from ..fid.find_larmor import FindLarmorCalibration, _run_frequency_search, anal
 from .spin_echo import build_spin_echo
 
 
-def build_find_larmor_se(*, system: pp.Opts, **echo_parameters) -> pp.Sequence:
+def build_find_larmor_se(
+    *, system: pp.Opts, double_refocus_duration: bool = False, **echo_parameters,
+) -> pp.Sequence:
     """Build the echo for one frequency estimate."""
-    sequence = build_spin_echo(system=system, **echo_parameters)
+    sequence = build_spin_echo(
+        system=system, double_refocus_duration=double_refocus_duration, **echo_parameters,
+    )
     sequence.set_definition("Name", "spin_echo_find_larmor")
     return sequence
 
@@ -29,11 +33,12 @@ def run_find_larmor_se(
     reference_frequency_hz: float,
     spectrum_to_rf_sign: Literal[-1, 1],
     n_acquisitions: int = 2,
+    double_refocus_duration: bool = False,
     **echo_parameters,
 ) -> FindLarmorCalibration:
     """Retune from the echo and remeasure the final setting."""
     return _run_frequency_search(
         acquire, build_find_larmor_se, system=system, reference_frequency_hz=reference_frequency_hz,
         spectrum_to_rf_sign=spectrum_to_rf_sign, n_acquisitions=n_acquisitions,
-        sequence_parameters=echo_parameters,
+        sequence_parameters={**echo_parameters, "double_refocus_duration": double_refocus_duration},
     )

@@ -8,9 +8,14 @@ from ..fid.shimming import ShimOffsets, ShimmingResult, _search_shims
 from .spin_echo import build_spin_echo
 
 
-def build_shimming_se(*, system: pp.Opts, rf_duration: float = 800e-6, **echo_parameters) -> pp.Sequence:
+def build_shimming_se(
+    *, system: pp.Opts, rf_duration: float = 800e-6,
+    double_refocus_duration: bool = False, **echo_parameters,
+) -> pp.Sequence:
     """Build the echo for one candidate shim setting."""
-    sequence = build_spin_echo(system=system, rf_duration=rf_duration, **echo_parameters)
+    sequence = build_spin_echo(
+        system=system, rf_duration=rf_duration, double_refocus_duration=double_refocus_duration, **echo_parameters,
+    )
     sequence.set_definition("Name", "spin_echo_shimming")
     return sequence
 

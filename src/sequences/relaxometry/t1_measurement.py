@@ -24,6 +24,7 @@ class T1MeasurementPlan:
     _refocusing: SimpleNamespace
     _adc: SimpleNamespace
     _rf_block_s: float
+    _refocus_block_s: float
     _adc_block_s: float
     _refocus_start_s: float
     _adc_start_s: float
@@ -45,8 +46,8 @@ class T1MeasurementPlan:
         sequence.add_block(self._excitation, rf_block)
         if self._refocus_start_s > self._rf_block_s:
             sequence.add_block(pp.make_delay(self._refocus_start_s - self._rf_block_s))
-        sequence.add_block(self._refocusing, rf_block)
-        gap = self._adc_start_s - self._refocus_start_s - self._rf_block_s
+        sequence.add_block(self._refocusing, pp.make_delay(self._refocus_block_s))
+        gap = self._adc_start_s - self._refocus_start_s - self._refocus_block_s
         if gap > 0:
             sequence.add_block(pp.make_delay(gap))
         sequence.add_block(self._adc, pp.make_delay(self._adc_block_s))
@@ -68,6 +69,8 @@ class T1MeasurementPlan:
             "ADCShift": 0.0, "ShimMode": "AcquisitionOffsets",
         }.items():
             sequence.set_definition(name, value)
+        if self._refocusing.shape_dur != self._excitation.shape_dur:
+            sequence.set_definition("RFRefocusingDuration", self._refocusing.shape_dur)
         valid, errors = sequence.check_timing()
         if not valid:
             raise ValueError(f"Pulseq timing check failed: {errors}")
@@ -96,6 +99,7 @@ def plan_t1_measurement(
     recovery_delay_s: float = 5.0,
     te: float = 10e-3,
     rf_duration: float = 200e-6,
+    double_refocus_duration: bool = False,
     n_readout: int = 120,
     dwell: float = 10e-6,
     n_scans: int = 1,
@@ -107,8 +111,11 @@ def plan_t1_measurement(
 
     TI is elapsed time between the centers of the inversion and excitation
     pulses. Each shot starts with the same recovery delay before its
-    inversion. Static shims are applied by the acquisition controller.
+    inversion. Double-duration refocusing keeps the pulse area and echo
+    timing fixed. Static shims are applied by the acquisition controller.
     """
+    if not isinstance(double_refocus_duration, (bool, np.bool_)):
+        raise ValueError("Double refocus duration must be true or false.")
     times = t1_series_times(inversion_times_s)
     for name, value in (("Readout samples", n_readout), ("Scans", n_scans)):
         if not isinstance(value, (int, np.integer)) or isinstance(value, (bool, np.bool_)) or value < 1:
@@ -120,22 +127,27 @@ def plan_t1_measurement(
     raster = system.block_duration_raster
     times = t1_series_times(tuple(_require_raster(ti, raster, "Inversion time") for ti in times))
     recovery_delay_s = _require_raster(recovery_delay_s, raster, "Recovery delay")
-    refocus_start_s = _require_raster(te / 2, raster, "Half the echo time")
+    half_te_s = _require_raster(te / 2, raster, "Half the echo time")
     rf_duration = _require_raster(rf_duration, system.rf_raster_time, "RF duration")
     dwell = _require_raster(dwell, system.adc_raster_time, "Dwell")
     if min(rf_duration, dwell) <= 0:
         raise ValueError("RF duration and dwell must each span at least one raster tick.")
 
-    def rf(angle, phase, use):
+    def rf(angle, phase, use, duration):
         return pp.make_block_pulse(
-            np.deg2rad(angle), duration=rf_duration, delay=system.rf_dead_time,
+            np.deg2rad(angle), duration=duration, delay=system.rf_dead_time,
             phase_offset=np.deg2rad(phase), freq_offset=freq_offset, use=use, system=system,
         )
 
-    inversion = rf(180, 0, "inversion")
-    excitation = rf(90, tx_exc_phase_deg, "excitation")
-    refocusing = rf(180, tx_ref_phase_deg, "refocusing")
+    inversion = rf(180, 0, "inversion", rf_duration)
+    excitation = rf(90, tx_exc_phase_deg, "excitation", rf_duration)
+    refocus_duration_s = 2 * rf_duration if double_refocus_duration else rf_duration
+    refocusing = rf(180, tx_ref_phase_deg, "refocusing", refocus_duration_s)
+    refocus_start_s = _require_raster(
+        half_te_s - (refocusing.center - excitation.center), raster, "Refocusing start",
+    )
     rf_block_s = ceil(pp.calc_duration(excitation) / raster - 1e-9) * raster
+    refocus_block_s = ceil(pp.calc_duration(refocusing) / raster - 1e-9) * raster
     if min(times) < rf_block_s or refocus_start_s < rf_block_s:
         raise ValueError("The inversion or echo time is too short for the RF pulses.")
 
@@ -144,13 +156,13 @@ def plan_t1_measurement(
     # at the middle of the ADC as an extra block delay.
     excitation_center = excitation.delay + excitation.center
     readout_half_s = n_readout * dwell / 2
-    ideal_adc_start_s = 2 * refocus_start_s + excitation_center - readout_half_s
+    ideal_adc_start_s = 2 * half_te_s + excitation_center - readout_half_s
     delay_raster = system.rf_raster_time
     minimum_delay = ceil(system.adc_dead_time / delay_raster - 1e-9) * delay_raster
     adc_start_s = floor((ideal_adc_start_s - minimum_delay) / raster + 1e-9) * raster
     adc_delay_s = round((ideal_adc_start_s - adc_start_s) / delay_raster) * delay_raster
     adc_delay_s = max(minimum_delay, adc_delay_s)
-    if adc_start_s + raster * 1e-6 < refocus_start_s + rf_block_s:
+    if adc_start_s + raster * 1e-6 < refocus_start_s + refocus_block_s:
         raise ValueError("The echo time is too short to fit the ADC after the refocusing pulse.")
 
     adc = pp.make_adc(
@@ -161,7 +173,7 @@ def plan_t1_measurement(
     receiver_tail_s = ceil(1e-3 / raster - 1e-9) * raster
     return T1MeasurementPlan(
         times, n_scans, effective_te, recovery_delay_s, system, inversion, excitation, refocusing,
-        adc, rf_block_s, adc_block_s, refocus_start_s, adc_start_s, receiver_tail_s,
+        adc, rf_block_s, refocus_block_s, adc_block_s, refocus_start_s, adc_start_s, receiver_tail_s,
     )
 
 

@@ -34,6 +34,7 @@ def build_dwi_echo_train(
     grad_ramp_time: float = 400e-6,
     readout_correction_s: float = 200e-6,
     rf_duration: float = 200e-6,
+    double_refocus_duration: bool = False,
     flip_exc_deg: float = 90.0,
     flip_prep_deg: float = 180.0,
     flip_ref_deg: ArrayLike = 180.0,
@@ -49,12 +50,14 @@ def build_dwi_echo_train(
     is normalized in physical XYZ. Flat time excludes the ramps and
     separation is measured from lobe start to lobe start. Prep TE is measured
     from excitation centre to preparation echo. EchoTimes includes prep TE.
+    The double duration option applies to the refocusing train following preparation.
     """
     train = _build_echo_train_readout(
         system=system, echo_spacing=echo_spacing, tr=tr, etl=etl, n_repetitions=n_repetitions,
         n_dummies=n_dummies, n_readout=n_readout, dwell=dwell, fov_read=fov_read, read_axis=read_axis,
         use_read_gradient=use_read_gradient, grad_ramp_time=grad_ramp_time, readout_correction_s=readout_correction_s,
-        rf_duration=rf_duration, flip_exc_deg=flip_exc_deg, flip_ref_deg=flip_ref_deg,
+        rf_duration=rf_duration, double_refocus_duration=double_refocus_duration,
+        flip_exc_deg=flip_exc_deg, flip_ref_deg=flip_ref_deg,
         rf_exc_phase_deg=rf_exc_phase_deg, rf_ref_phase_deg=rf_ref_phase_deg, freq_offset=freq_offset,
     )
 
@@ -115,7 +118,7 @@ def _assemble_dwi_echo_train(
         second_lobe_start + train.rf_center - prep_te / 2 - pp.calc_duration(preparation),
         prep_te - second_lobe_start - lobe_duration,
     )
-    first_wait = echo_spacing / 2 - pp.calc_duration(train.prephaser) - train.rf_center
+    first_wait = echo_spacing / 2 - pp.calc_duration(train.prephaser) - train.refocusing_center
     last_wait = tr - (INITIAL_DELAY + train.rf_center + prep_te + etl * echo_spacing + train.readout_tail)
     if min(*waits, first_wait, last_wait) < 0:
         raise ValueError("Diffusion timing, preparation TE, echo spacing or TR is infeasible.")

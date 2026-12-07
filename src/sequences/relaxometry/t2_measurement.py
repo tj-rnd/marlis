@@ -21,6 +21,7 @@ def build_t2_measurement(
     n_readout: int = 120,
     dwell: float = 10e-6,
     rf_duration: float = 200e-6,
+    double_refocus_duration: bool = False,
     flip_exc_deg: float = 90.0,
     flip_ref_deg: ArrayLike = 180.0,
     rf_exc_phase_deg: float = 0.0,
@@ -39,7 +40,8 @@ def build_t2_measurement(
     sequence = build_rare_echo_train(
         system=system, echo_spacing=echo_spacing, tr=tr, etl=etl,
         n_repetitions=n_repetitions, n_dummies=n_dummies, n_readout=n_readout, dwell=dwell,
-        use_read_gradient=False, rf_duration=rf_duration, flip_exc_deg=flip_exc_deg,
+        use_read_gradient=False, rf_duration=rf_duration, double_refocus_duration=double_refocus_duration,
+        flip_exc_deg=flip_exc_deg,
         flip_ref_deg=flip_ref_deg, rf_exc_phase_deg=rf_exc_phase_deg, rf_ref_phase_deg=rf_ref_phase_deg,
         freq_offset=freq_offset,
     )

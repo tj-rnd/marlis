@@ -32,7 +32,7 @@ from .catalog import EXTERNAL_FILE, EXTERNAL_FOLDER, PRESET_WORKFLOWS, SAVED_PRE
 from .external_dialogs import PulseqFolderReview, choose_pulseq_path, existing_pulseq_file
 from .history import AcquisitionHistory, serialize_calibration
 from .preset_legacy import external_pulseq_identity, recover_legacy_inputs
-from .preset_panel import SavedPresets, prepare_preset
+from .preset_panel import SavedPresets, prepare_preset, restore_raw_echo_duration
 from .presets import PRESETS_DIRECTORY, Preset, delete_preset, save_preset
 from .profile_view import format_calibration_review, show_scanner_parameters
 from .profile_writeback import save_calibration
@@ -631,6 +631,11 @@ class MainWindow(QMainWindow, ResultPlots):
             workflow = PRESET_WORKFLOWS.get(workflow_id)
             if workflow is None:
                 raise ValueError(f"Sequence unavailable: {workflow_id}.")
+            if snapshot is not None:
+                for parameter in workflow.parameters:
+                    if parameter.key == "double_refocus_duration":
+                        parameters.setdefault(parameter.key, parameter.initial_text())
+            restore_raw_echo_duration(workflow, parameters)
             if workflow is EXTERNAL_FILE:
                 name, expected_digest = external_pulseq_identity(header)
                 selected_source, _ = QFileDialog.getOpenFileName(
@@ -797,6 +802,7 @@ class MainWindow(QMainWindow, ResultPlots):
             saved = self._preferences.value("last-run/v1/Noise/Noise calibration")
         if not isinstance(saved, dict):
             saved = {}
+        restore_raw_echo_duration(self.workflow, saved)
         self._fields.clear()
         while self.form.rowCount():
             self.form.removeRow(0)
@@ -809,7 +815,7 @@ class MainWindow(QMainWindow, ResultPlots):
                     text = None
             text = text if isinstance(text, str) else parameter.initial_text()
             is_path = parameter.kind in ("seq_file", "directory")
-            if parameter.key in ("start_from_zero", "swap_navigator_pairs", "navigators"):
+            if parameter.key in ("start_from_zero", "swap_navigator_pairs", "navigators", "double_refocus_duration"):
                 field = QCheckBox()
                 field.setAccessibleName(parameter.label)
                 _set_form_field_text(field, text)

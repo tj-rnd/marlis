@@ -12,15 +12,19 @@ from scipy.ndimage import label
 from .spin_echo_1d import _projection_input, build_spin_echo_1d
 
 
+GRADIENT_EFFICIENCY_RF_DURATION_S = 800e-6
+
+
 def build_gradient_efficiency_projection(
     *, system: pp.Opts, axis: str = "y", fov: float = 0.25, te: float = 15e-3,
-    rf_duration: float = 800e-6, n_readout: int = 160, n_scans: int = 4,
+    rf_duration: float = GRADIENT_EFFICIENCY_RF_DURATION_S, n_readout: int = 160, n_scans: int = 4,
+    double_refocus_duration: bool = False,
     **timing,
 ) -> pp.Sequence:
     """Build one trial using the gradient-calibration timing defaults."""
     sequence = build_spin_echo_1d(
         system=system, axis=axis, fov=fov, te=te, rf_duration=rf_duration,
-        n_readout=n_readout, n_scans=n_scans, **timing,
+        n_readout=n_readout, n_scans=n_scans, double_refocus_duration=double_refocus_duration, **timing,
     )
     sequence.set_definition("Name", "gradient_efficiency")
     return sequence

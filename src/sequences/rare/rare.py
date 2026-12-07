@@ -112,6 +112,7 @@ def plan_rare_trs(
     n_noise: int = 1,
     axes: str = "yzx",
     rf_duration: float = 200e-6,
+    double_refocus_duration: bool = False,
     flip_exc_deg: float = 90.0,
     flip_ref_deg: ArrayLike = 180.0,
     inversion_time: float | None = None,
@@ -132,6 +133,7 @@ def plan_rare_trs(
 
     Times are in seconds, FOV in metres and angles in degrees.
     The phase encoding flat-top excludes both gradient ramps.
+    Double refocusing duration preserves the flip angles and echo spacing.
     With inversion enabled, a spoiler flat-top of zero or None omits the gradient.
     Axes specify readout, then the two phase-encoding directions. A first
     phase dimension of one is allowed. A second dimension of one produces
@@ -144,7 +146,8 @@ def plan_rare_trs(
         echo_spacing=echo_spacing, tr=tr, fov=fov, n_readout=n_readout,
         n_ph1=n_ph1, n_ph2=n_ph2, dwell=dwell, etl=etl,
         n_averages=n_averages, n_dummies=n_dummies, n_noise=n_noise, axes=axes,
-        rf_duration=rf_duration, flip_exc_deg=flip_exc_deg, flip_ref_deg=flip_ref_deg,
+        rf_duration=rf_duration, double_refocus_duration=double_refocus_duration,
+        flip_exc_deg=flip_exc_deg, flip_ref_deg=flip_ref_deg,
         inversion_time=inversion_time, inversion_spoiler_flattop=inversion_spoiler_flattop,
         flip_inv_deg=flip_inv_deg, order=order, elliptical=elliptical,
         partial_fourier=partial_fourier, custom_mask=custom_mask,
@@ -160,7 +163,7 @@ def _plan_cartesian_trs(
     flip_exc_deg, flip_ref_deg, inversion_time, inversion_spoiler_flattop,
     flip_inv_deg, order, elliptical, partial_fourier, custom_mask,
     grad_ramp_time, pe_flattop, readout_correction_s, freq_offset,
-    rf_exc_phase_deg, rf_ref_phase_deg,
+    rf_exc_phase_deg, rf_ref_phase_deg, double_refocus_duration=False,
 ) -> RareTrPlan:
     """Build Cartesian echo train timings and blocks around the chosen sampling plan."""
     noise_delay = 100e-6
@@ -188,6 +191,14 @@ def _plan_cartesian_trs(
         raise ValueError("Phase encoding flat-top time must fit the gradient raster.")
     if not np.isclose(rf_duration/system.rf_raster_time, round(rf_duration/system.rf_raster_time), rtol=0, atol=1e-6):
         raise ValueError("RF duration must fit the raster; no rounding is applied.")
+    if not isinstance(double_refocus_duration, (bool, np.bool_)):
+        raise ValueError("Double refocus duration must be true or false.")
+    refocus_duration = 2 * rf_duration if double_refocus_duration else rf_duration
+    refocus_center_shift = (refocus_duration - rf_duration) / 2
+    center_shift_ticks = refocus_center_shift / system.block_duration_raster
+    if not np.isclose(center_shift_ticks, round(center_shift_ticks), rtol=0, atol=1e-6):
+        raise ValueError("Double refocus duration cannot preserve RF centers on the block raster. "
+                         "Choose an RF duration that is a multiple of two block raster intervals.")
     adc_delay = ramp + 2 * readout_correction_s
     if adc_delay < system.adc_dead_time:
         raise ValueError("ADC dead time exceeds the intended readout delay.")
@@ -221,7 +232,7 @@ def _plan_cartesian_trs(
     exc = pp.make_block_pulse(np.deg2rad(flip_exc_deg), duration=rf_duration,
                              delay=system.rf_dead_time, freq_offset=freq_offset, phase_offset=exc_phase,
                              system=system, use="excitation")
-    refs = [pp.make_block_pulse(np.deg2rad(angle), duration=rf_duration,
+    refs = [pp.make_block_pulse(np.deg2rad(angle), duration=refocus_duration,
                               delay=system.rf_dead_time, freq_offset=freq_offset, phase_offset=ref_phase,
                               system=system, use="refocusing")
             for angle in ref_angles]
@@ -257,18 +268,22 @@ def _plan_cartesian_trs(
         raise ValueError("Negative read prephaser plateau; increase acquisition duration.")
 
     rf_time = pp.calc_duration(exc)
-    rf_center = exc.delay+rf_duration/2
+    refocus_time = pp.calc_duration(refs[0])
+    refocus_center = refs[0].delay+refocus_duration/2
     adc_center = adc.delay+acq_time/2
-    delay_ref = echo_spacing/2-rf_time-pre_duration
-    delay_read = echo_spacing/2+rf_center-rf_time-pe_duration-adc_center+adc_shift
-    delay_next = echo_spacing/2+adc_center-read_duration-pe_duration-rf_center-adc_shift
+    # Keep the RF centers and readout times fixed as the refocusing pulse grows.
+    delay_ref = echo_spacing/2-rf_time-pre_duration-refocus_center_shift
+    delay_read = echo_spacing/2+refocus_center-refocus_time-pe_duration-adc_center+adc_shift
+    delay_next = echo_spacing/2+adc_center-read_duration-pe_duration-refocus_center-adc_shift
     inv_delay = 0.0 if inv is None else inversion_time-rf_time-spoiler_duration
+    if double_refocus_duration and min(delay_ref, delay_read, delay_next) < -1e-12:
+        raise ValueError("The doubled refocusing pulse does not fit. Increase the echo spacing.")
     if min(delay_ref, delay_read, delay_next, inv_delay) < -1e-12:
         raise ValueError("Echo spacing or TI too short for RF, gradients and ADC.")
 
     preparation = 0 if inv is None else rf_time+spoiler_duration+inv_delay
     train_start = rf_time+pre_duration+delay_ref
-    echo_time = rf_time+2*pe_duration+delay_read+read_duration+delay_next
+    echo_time = refocus_time+2*pe_duration+delay_read+read_duration+delay_next
 
     def final_delay(echo_count):
         return tr-preparation-(train_start+echo_count*echo_time)
@@ -292,7 +307,7 @@ def _plan_cartesian_trs(
         sequence.add_block(*events)
 
     def append_echo(sequence, refocusing, encoding, acquisition):
-        add_block(sequence, rf_time, rf=refocusing)
+        add_block(sequence, refocus_time, rf=refocusing)
         add_block(sequence, pe_duration, lobes=encoding)
         add_block(sequence, delay_read)
         add_block(sequence, read_duration, acquisition=acquisition, lobes=[(axes[0], read_amp)])
@@ -346,6 +361,8 @@ def _plan_cartesian_trs(
                        DelayToFirstRefocusing=delay_ref, DelayToReadout=delay_read,
                        DelayToNextRefocusing=delay_next,
                        ReadGradient_Hz_per_m=read_amp, PrephaserArea=read_amp*(pre_flat+ramp))
+    if double_refocus_duration:
+        definitions["RFRefocusingDuration"] = refocus_duration
     if inv is not None:
         definitions.update(InversionTime=inversion_time, InversionDelay=inv_delay, InversionSpoilerFlat=spoiler_flat)
     mask.setflags(write=False)

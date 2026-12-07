@@ -36,16 +36,24 @@ def _preset_path(text: str, project_directory: Path, label: str) -> Path:
     return path
 
 
+def restore_raw_echo_duration(workflow: Workflow, parameter_text: dict[str, str]) -> None:
+    """Restore the shared RF duration saved before Raw pulses had separate widths."""
+    if workflow.preset_id == "spin_echo_raw" and "rf_duration" in parameter_text:
+        parameter_text.setdefault("rf_ref_duration_s", parameter_text["rf_duration"])
+
+
 def prepare_preset(preset: Preset, workflows: dict[str, Workflow], project_directory: Path) -> PreparedPreset:
-    """Validate saved values without substituting defaults or building a sequence."""
+    """Validate saved values and fill newly added inputs when their value is known."""
     workflow = workflows.get(preset.workflow_id)
     if workflow is None:
         return PreparedPreset(preset, None, {}, None, None, f"Sequence unavailable: {preset.workflow_id}.")
 
     params = {parameter.key: parameter for parameter in workflow.parameters}
     parameter_text = {key: value for key, value in preset.parameters.items() if key in params}
-    if "start_from_zero" in params:
-        parameter_text.setdefault("start_from_zero", params["start_from_zero"].initial_text())
+    for key in ("start_from_zero", "double_refocus_duration"):
+        if key in params:
+            parameter_text.setdefault(key, params[key].initial_text())
+    restore_raw_echo_duration(workflow, parameter_text)
     missing = [parameter.label for key, parameter in params.items() if key not in parameter_text]
     obsolete = sorted(preset.parameters.keys() - params.keys())
     errors = []

@@ -15,6 +15,7 @@ from control_system.interface import Controller, WindowCallback
 from mrd_io import MrdWriter
 from sequences.fid.find_larmor import FindLarmorCalibration, run_find_larmor
 from sequences.spin_echo.find_larmor_se import run_find_larmor_se
+from sequences.spin_echo.spin_echo import DEFAULT_RF_DURATION_S
 
 
 _SEARCHES = {"find_larmor": run_find_larmor, "spin_echo_find_larmor": run_find_larmor_se}
@@ -44,6 +45,10 @@ def run_find_larmor_mrd(
         raise ValueError(f"Unsupported Find Larmor sequence {sequence_name!r}.")
     if type(n_acquisitions) is not int or n_acquisitions < 2 or type(n_scans) is not int or n_scans < 1:
         raise ValueError("Find Larmor requires at least two acquisitions and one scan per acquisition.")
+    durations = {}
+    if sequence_name == "spin_echo_find_larmor" and sequence_parameters.get("double_refocus_duration", False):
+        duration = sequence_parameters.get("rf_duration", DEFAULT_RF_DURATION_S)
+        durations = {"excitation_duration_s": duration, "refocusing_duration_s": 2 * duration}
     header = mrd.Header(
         measurement_information=mrd.MeasurementInformationType(
             measurement_id=str(uuid4()), sequence_name=sequence_name,
@@ -58,6 +63,8 @@ def run_find_larmor_mrd(
             ],
             user_parameter_double=[
                 mrd.UserParameterDoubleType(name=_PREFIX + "reference_frequency_hz", value=reference_frequency_hz),
+                *(mrd.UserParameterDoubleType(name=_PREFIX + key, value=value)
+                  for key, value in durations.items()),
             ],
             user_parameter_string=[
                 mrd.UserParameterStringType(

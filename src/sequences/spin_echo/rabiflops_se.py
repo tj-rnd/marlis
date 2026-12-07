@@ -6,7 +6,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 import pypulseq as pp
 
-from .spin_echo import build_spin_echo
+from .spin_echo import DEFAULT_RF_DURATION_S, build_spin_echo
 
 
 def _increasing_amplitudes(values: ArrayLike) -> NDArray[np.float64]:
@@ -23,12 +23,13 @@ def build_rabiflops_se(
     system: pp.Opts,
     amplitudes_hz: ArrayLike,
     refocusing_ratio: float = 2.0,
-    rf_duration: float = 200e-6,
+    rf_duration: float = DEFAULT_RF_DURATION_S,
+    double_refocus_duration: bool = False,
     n_scans: int = 1,
     n_dummies: int = 0,
     **echo_parameters,
 ) -> pp.Sequence:
-    """Sweep nominal excitation amplitudes in Hz and scale refocusing by the ratio."""
+    """Sweep excitation amplitudes in Hz with a fixed refocusing-to-excitation RF area ratio."""
     amplitudes = _increasing_amplitudes(amplitudes_hz)
     if not np.isfinite(refocusing_ratio) or refocusing_ratio <= 0:
         raise ValueError("Refocusing ratio must be finite and positive.")
@@ -39,7 +40,7 @@ def build_rabiflops_se(
         segment = build_spin_echo(
             system=system, rf_duration=rf_duration, flip_exc_deg=area_deg,
             flip_ref_deg=area_deg * refocusing_ratio, n_scans=n_scans,
-            n_dummies=n_dummies, **echo_parameters,
+            n_dummies=n_dummies, double_refocus_duration=double_refocus_duration, **echo_parameters,
         )
         for index in segment.block_events:
             block = segment.get_block(index)
@@ -63,20 +64,23 @@ def build_rabiflops_se(
 def _build_calibration(
     *, system: pp.Opts, rf_full_scale_hz: float,
     start_percent: float = 4.0, end_percent: float = 15.0, n_amplitudes: int = 10,
-    refocusing_ratio: float = 2.0, **echo_parameters,
+    refocusing_ratio: float = 2.0, double_refocus_duration: bool = False,
+    **echo_parameters,
 ):
+    amplitude_ratio = refocusing_ratio / 2 if double_refocus_duration else refocusing_ratio
     if (not np.all(np.isfinite((rf_full_scale_hz,
                                 start_percent, end_percent, refocusing_ratio)))
             or rf_full_scale_hz <= 0 or refocusing_ratio <= 0
             or not 0 < start_percent < end_percent <= 100
-            or end_percent * refocusing_ratio > 100):
+            or end_percent * amplitude_ratio > 100):
         raise ValueError("Both RF pulses must stay within 0 to 100% of digital full scale.")
     if type(n_amplitudes) is not int or n_amplitudes < 2:
         raise ValueError("Rabiflops requires at least two amplitudes.")
     percentages = np.linspace(start_percent, end_percent, n_amplitudes)
     return build_rabiflops_se(
         system=system, amplitudes_hz=percentages / 100 * rf_full_scale_hz,
-        refocusing_ratio=refocusing_ratio, **echo_parameters,
+        refocusing_ratio=refocusing_ratio, double_refocus_duration=double_refocus_duration,
+        **echo_parameters,
     ), percentages
 
 
@@ -97,13 +101,18 @@ def analyze_rabiflops_se(
     *,
     rf_duration: float,
     refocusing_ratio: float,
+    refocusing_duration: float | None = None,
 ) -> EchoRabiflopsAnalysis:
     """Find the strongest measured echo in [amplitude, scan, sample] data."""
     percentages = _increasing_amplitudes(amplitudes_percent)
-    if (not np.all(np.isfinite((rf_duration, refocusing_ratio)))
-            or min(rf_duration, refocusing_ratio) <= 0
-            or max(percentages[-1], percentages[-1] * refocusing_ratio) > 100):
-        raise ValueError("RF duration, ratio and digital amplitudes are outside their valid range.")
+    if refocusing_duration is None:
+        refocusing_duration = rf_duration
+    durations_and_ratio = (rf_duration, refocusing_duration, refocusing_ratio)
+    if not np.all(np.isfinite(durations_and_ratio)) or min(durations_and_ratio) <= 0:
+        raise ValueError("RF durations and the refocusing area ratio must be finite and positive.")
+    amplitude_ratio = refocusing_ratio * (rf_duration / refocusing_duration)
+    if max(percentages[-1], percentages[-1] * amplitude_ratio) > 100:
+        raise ValueError("Both RF pulses must stay within 0 to 100% of digital full scale.")
     samples = np.asarray(windows)
     if (samples.ndim != 3 or min(samples.shape) == 0 or samples.shape[0] != len(percentages)
             or not np.iscomplexobj(samples) or not np.all(np.isfinite(samples))):
@@ -119,7 +128,7 @@ def analyze_rabiflops_se(
         proposal = 100 / (4 * rf_duration * excitation_percent)
     return EchoRabiflopsAnalysis(
         percentages, averages, peaks, best, excitation_percent,
-        excitation_percent * refocusing_ratio, proposal,
+        excitation_percent * amplitude_ratio, proposal,
     )
 
 
@@ -157,5 +166,6 @@ def run_rabiflops_se(acquire, *, system: pp.Opts, **parameters) -> EchoRabiflops
         samples.reshape(len(percentages), scans, count), percentages,
         rf_duration=sequence.definitions["RFDuration"],
         refocusing_ratio=sequence.definitions["RefocusingRatio"],
+        refocusing_duration=sequence.definitions.get("RFRefocusingDuration"),
     )
     return EchoRabiflopsResult(samples, dwell, status, analysis)

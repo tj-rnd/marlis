@@ -132,6 +132,7 @@ def plan_dwi_trs(
     n_noise: int = 1,
     axes: str = "yzx",
     rf_duration: float = 200e-6,
+    double_refocus_duration: bool = False,
     flip_exc_deg: float = 90.0,
     flip_prep_deg: float = 180.0,
     flip_ref_deg: ArrayLike = 180.0,
@@ -153,6 +154,8 @@ def plan_dwi_trs(
     Direction is expressed in physical XYZ, independently of read and phase
     axes. Lobe separation is start-to-start and flat time excludes ramps.
     A custom mask selects phase lines in [ph2, ph1] order.
+    The double duration option applies to the imaging and navigator
+    refocusing pulses. The diffusion preparation uses the base duration.
     Imaging and dummy counts are within one average. Each TR is built
     using its own imaging train and the same programmed preparation.
     """
@@ -179,7 +182,8 @@ def plan_dwi_trs(
     rare = plan_rare_trs(
         system=system, echo_spacing=echo_spacing, tr=tr, fov=fov, n_readout=n_readout,
         n_ph1=n_ph1, n_ph2=n_ph2, dwell=dwell, etl=etl, n_averages=1, n_dummies=0, n_noise=n_noise,
-        axes=axes, rf_duration=rf_duration, flip_exc_deg=flip_exc_deg, flip_ref_deg=flip_ref_deg,
+        axes=axes, rf_duration=rf_duration, double_refocus_duration=double_refocus_duration,
+        flip_exc_deg=flip_exc_deg, flip_ref_deg=flip_ref_deg,
         order=order, elliptical=elliptical, partial_fourier=partial_fourier, custom_mask=custom_mask,
         grad_ramp_time=grad_ramp_time, pe_flattop=pe_flattop,
         readout_correction_s=readout_correction_s, freq_offset=freq_offset, rf_exc_phase_deg=rf_exc_phase_deg,

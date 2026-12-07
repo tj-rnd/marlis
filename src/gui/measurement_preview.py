@@ -83,8 +83,9 @@ def _rabiflops(system, values, scanner, *, echo):
     stop = parameters.pop("end_percent")
     count = parameters.pop("n_amplitudes")
     ratio = parameters.pop("refocusing_ratio") if echo else 1.0
+    amplitude_ratio = ratio / 2 if echo and parameters.get("double_refocus_duration") else ratio
     if (not np.all(np.isfinite((start, stop, ratio))) or not 0 < start < stop <= 100
-            or ratio <= 0 or stop * ratio > 100 or count < 2):
+            or ratio <= 0 or stop * amplitude_ratio > 100 or count < 2):
         raise ValueError("Use at least two increasing amplitudes and keep the RF pulses within 0 to 100%.")
     percentages = np.linspace(start, stop, count)
     choices = ("Acquisition TR", "Dummy TR") if parameters["n_dummies"] else ("Acquisition TR",)

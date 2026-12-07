@@ -38,6 +38,7 @@ def build_dwi_navigator_parity(
     grad_ramp_time: float = 400e-6,
     readout_correction_s: float = 200e-6,
     rf_duration: float = 200e-6,
+    double_refocus_duration: bool = False,
     flip_exc_deg: float = 90.0,
     flip_prep_deg: float = 180.0,
     flip_ref_deg: ArrayLike = 180.0,
@@ -58,6 +59,7 @@ def build_dwi_navigator_parity(
     direction in physical XYZ. Times are in seconds, FOV in metres, diffusion
     amplitude in mT/m, frequency offset in Hz and RF angles in degrees.
     Phase-encoding flat-top time excludes both gradient ramps.
+    The double duration option applies to the imaging and navigator RF train.
     """
     if not isinstance(axes, str) or sorted(axes) != ["x", "y", "z"]:
         raise ValueError("Axes must be a permutation of xyz (read, phase 1, phase 2).")
@@ -83,7 +85,8 @@ def build_dwi_navigator_parity(
         n_repetitions=n_repetitions, n_dummies=n_dummies, n_readout=n_readout, dwell=dwell,
         fov_read=float(fov_values[0]), read_axis=axes[0], use_read_gradient=True,
         grad_ramp_time=grad_ramp_time, readout_correction_s=readout_correction_s,
-        rf_duration=rf_duration, flip_exc_deg=flip_exc_deg, flip_ref_deg=flip_ref_deg,
+        rf_duration=rf_duration, double_refocus_duration=double_refocus_duration,
+        flip_exc_deg=flip_exc_deg, flip_ref_deg=flip_ref_deg,
         rf_exc_phase_deg=rf_exc_phase_deg, rf_ref_phase_deg=rf_ref_phase_deg, freq_offset=freq_offset,
     )
     duration = pe_flattop + 2 * grad_ramp_time

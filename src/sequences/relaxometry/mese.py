@@ -45,6 +45,7 @@ def plan_mese_trs(
     n_noise: int = 1,
     axes: str = "yzx",
     rf_duration: float = 200e-6,
+    double_refocus_duration: bool = False,
     flip_exc_deg: float = 90.0,
     flip_ref_deg: float = 180.0,
     order: str = "in-out",
@@ -62,6 +63,7 @@ def plan_mese_trs(
 
     Times are in seconds, FOV in metres, frequency in Hz and angles in degrees.
     Every echo uses the same sampling mask and refocusing flip angle.
+    Double refocusing duration preserves the flip angle and echo spacing.
     """
     if not isinstance(etl, (int, np.integer)) or isinstance(etl, (bool, np.bool_)) or etl < 3:
         raise ValueError("MESE needs at least three echoes per train.")
@@ -73,6 +75,7 @@ def plan_mese_trs(
         echo_spacing=echo_spacing, tr=tr, fov=fov, n_readout=n_readout,
         n_ph1=n_ph1, n_ph2=n_ph2, dwell=dwell, etl=etl, n_averages=n_averages,
         n_dummies=n_dummies, n_noise=n_noise, axes=axes, rf_duration=rf_duration,
+        double_refocus_duration=double_refocus_duration,
         flip_exc_deg=flip_exc_deg, flip_ref_deg=flip_ref_deg, inversion_time=None,
         inversion_spoiler_flattop=None, flip_inv_deg=180.0, order=order,
         elliptical=elliptical, partial_fourier=partial_fourier, custom_mask=custom_mask,
