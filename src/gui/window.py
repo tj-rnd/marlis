@@ -28,7 +28,7 @@ from snraware import MIN_READOUT_SAMPLES
 from snraware.desktop_worker import AdcSnrawareStream, SnrawareWorker, T1SnrawareStream
 from snraware.resources import DEFAULT_RESOURCE_LABEL, available_snraware_resources
 
-from .catalog import EXTERNAL_FILE, EXTERNAL_FOLDER, PRESET_WORKFLOWS, WORKFLOWS
+from .catalog import EXTERNAL_FILE, EXTERNAL_FOLDER, PRESET_WORKFLOWS, SAVED_PRESET_WORKFLOWS, WORKFLOWS
 from .external_dialogs import PulseqFolderReview, choose_pulseq_path, existing_pulseq_file
 from .history import AcquisitionHistory, serialize_calibration
 from .preset_legacy import external_pulseq_identity, recover_legacy_inputs
@@ -185,6 +185,7 @@ class MainWindow(QMainWindow, ResultPlots):
         self._timing: TimingUpdate | None = None
         self._acquisition_timing: AcquisitionTiming | None = None
         self._preparation_s = 0.0
+        # Preserve the storage key for existing desktop preferences.
         self._preferences = preferences if preferences is not None else QSettings(
             QSettings.Format.NativeFormat, QSettings.Scope.UserScope, "QA", "QA Acquisition",
         )
@@ -218,7 +219,7 @@ class MainWindow(QMainWindow, ResultPlots):
         self._family_workflows = ()
         self._family_selection = {}
 
-        self.setWindowTitle("QA Acquisition")
+        self.setWindowTitle("MaRLIS")
         apply_window_style(self)
         self.resize(1100, 730)
         self.family = QComboBox()
@@ -353,7 +354,7 @@ class MainWindow(QMainWindow, ResultPlots):
         self.save_preset_button = QPushButton("Save preset…")
         self.save_preset_button.setAccessibleName("Save preset")
         self.save_preset_button.setToolTip("Save the current sequence parameters as a preset.")
-        self.saved_presets = SavedPresets(presets_directory, _PROJECT_DIRECTORY, PRESET_WORKFLOWS, _format_run_time)
+        self.saved_presets = SavedPresets(presets_directory, _PROJECT_DIRECTORY, SAVED_PRESET_WORKFLOWS, _format_run_time)
         preset_tab_corner = QWidget()
         self.preset_tab_actions = QStackedLayout(preset_tab_corner)
         self.preset_tab_actions.setContentsMargins(0, 2, 2, 0)

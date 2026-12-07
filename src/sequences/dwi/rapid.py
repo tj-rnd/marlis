@@ -1,4 +1,9 @@
-"""Plan RAPID and analyse reconstructed diffusion magnitudes in physical XYZ."""
+"""Plan RAPID and analyse reconstructed diffusion magnitudes in physical XYZ.
+
+For the RAPID quality assurance method, see De Santis S, Evans CJ, Jones DK.
+RAPID: a routine assurance pipeline for imaging of diffusion.
+Magn Reson Med. 2013;70(2):490-496. https://doi.org/10.1002/mrm.24465
+"""
 
 from dataclasses import dataclass
 

@@ -1,5 +1,5 @@
-/install-qa-gui.sh text eol=lf
-/open-qa-gui.sh text eol=lf
+/install-marlis.sh text eol=lf
+/open-marlis.sh text eol=lf
 
 # Preserve byte-for-byte copies recorded in the source provenance.
 /src/snraware/vendor/*.whl binary

@@ -24,7 +24,7 @@ from mrd_io.workflows.relaxometry_mrd import RelaxometryResult, read_relaxometry
 from mrd_io.workflows.shimming_mrd import read_shimming_mrd
 from mrd_io.workflows.spin_echo_1d_mrd import analyze_spin_echo_1d_mrd, gradient_phantom_lengths_m
 from mrd_io.workflows.spin_echo_rabiflops_mrd import analyze_spin_echo_rabiflops_mrd
-from mrd_io.workflows.spds_afi_mrd import read_spds_afi_mrd
+from mrd_io.workflows.spafi_mrd import read_spafi_mrd
 from mrd_io.workflows.spds_mrd import read_spds_mrd
 from mrd_io.workflows.spgr_mrd import read_spgr_mrd
 from sequences.dwi.adc import DEFAULT_ADC_THRESHOLD_FRACTION, fit_adc_map
@@ -40,7 +40,7 @@ from sequences.noise.noise_profile import analyze_noise_profile
 from sequences.relaxometry.mese import DEFAULT_T2_NOISE_MULTIPLIER, DEFAULT_T2_THRESHOLD_FRACTION, fit_t2_map
 from sequences.relaxometry.t1_map import DEFAULT_T1_THRESHOLD_FRACTION, fit_t1_map
 from sequences.spds.reconstruction import analyze_spds
-from sequences.spds.spds_afi import analyze_spds_afi
+from sequences.spds.spafi import analyze_spafi
 from sequences.spin_echo.shimming_se import _analyze_echo_peak
 from sequences.spin_echo.spin_echo import analyze_spin_echo
 from sequences.spin_echo_1d.gradient_efficiency_1d import _calibration_profile, _measure_profile
@@ -56,7 +56,7 @@ from .measurement_workflows import gradient_axis_summaries, gradient_summary_tra
 from .rapid_figures import rapid_figures
 from .relaxation_measurement_workflows import relaxation_measurement_views
 from .relaxometry_workflows import relaxometry_result_views
-from .spds_afi_workflow import spds_afi_result_views
+from .spafi_workflow import spafi_result_views
 from .spds_workflow import spds_result_views
 from .spgr_workflow import spgr_calibration_fields, spgr_summaries
 from .shimming_views import shim_overviews, shim_trial_view
@@ -564,8 +564,8 @@ def _spds_views(result, encoding, threshold):
     )
 
 
-def _spds_afi_views(result, encoding, threshold):
-    return spds_afi_result_views(
+def _spafi_views(result, encoding, threshold):
+    return spafi_result_views(
         result, threshold_fraction=threshold, spectrum_to_rf_sign=encoding.get("spectrum_to_rf_sign"),
         rf_duration_s=encoding.get("rf_duration_s"), gamma_hz_per_t=encoding.get("gamma_hz_per_t"),
     )
@@ -593,25 +593,25 @@ def _spds(run, base, meta):
     return _offer_threshold(archived, "Magnitude threshold (%)", threshold * 100, refit)
 
 
-def _spds_afi(run, base, meta):
-    result = read_spds_afi_mrd(run)
+def _spafi(run, base, meta):
+    result = read_spafi_mrd(run)
     if not result.images:
-        return replace(base, detail="No SPDS AFI images are available.")
+        return replace(base, detail="No SPAFI images are available.")
     if result.b1_t is None:
-        return _series_views(base, spds_afi_result_views(result))
+        return _series_views(base, spafi_result_views(result))
     encoding = json.loads(meta["qa.spds_afi.v1"])
     threshold = encoding.get("threshold_fraction")
-    archived = _series_views(base, _spds_afi_views(result, encoding, threshold))
+    archived = _series_views(base, _spafi_views(result, encoding, threshold))
     if (type(threshold) not in (int, float) or not 0 <= threshold < 1
             or not {"rf_duration_s", "gamma_hz_per_t"} <= encoding.keys()):
         return archived
 
     def refit(percent):
-        field = analyze_spds_afi(
+        field = analyze_spafi(
             *result.images, tr_s=result.tr_s, rf_duration_s=encoding["rf_duration_s"],
             gamma_hz_per_t=encoding["gamma_hz_per_t"], threshold_fraction=percent / 100,
         ).astype(np.float32)
-        return _series_views(base, _spds_afi_views(replace(result, b1_t=field), encoding, percent / 100))
+        return _series_views(base, _spafi_views(replace(result, b1_t=field), encoding, percent / 100))
 
     return _offer_threshold(archived, "Magnitude threshold (%)", threshold * 100, refit)
 
@@ -683,7 +683,7 @@ _ANALYZERS = {
     "dwi_echo_train": _echo_train,
     "dwi_navigator_parity": _echo_train,
     "spds": _spds,
-    "spds_afi": _spds_afi,
+    "spafi": _spafi,
     "spgr": _spgr,
     "pulseq_file": _pulseq_file,
     "t1_measurement": _relaxation_measurement,
@@ -850,9 +850,9 @@ def _saved_map(archived, run, revision):
     if name == "spds":
         encoding = json.loads(_metadata(run)["qa.spds.v1"])
         items = _spds_views(replace(read_spds_mrd(run), delta_b0_t=data), encoding, revision.threshold_value / 100)
-    elif name == "spds_afi":
+    elif name == "spafi":
         encoding = json.loads(_metadata(run)["qa.spds_afi.v1"])
-        items = _spds_afi_views(replace(read_spds_afi_mrd(run), b1_t=data), encoding, revision.threshold_value / 100)
+        items = _spafi_views(replace(read_spafi_mrd(run), b1_t=data), encoding, revision.threshold_value / 100)
     else:
         items = relaxometry_result_views(replace(read_relaxometry_mrd(run), map_s=data))
         comparisons = {key: value for key, value in archived.snraware.items() if isinstance(key, int)}

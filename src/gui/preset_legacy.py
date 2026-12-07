@@ -183,7 +183,7 @@ def _legacy_inputs(header: mrd.Header, workflow_id: str, meta: dict) -> dict:
                     tr=_time_s(header, "t_r"),
                     fov_m=_positive_triple(plan.get("fov_m_xyz")),
                     **dict(zip(("n_x", "n_y", "n_z"), _positive_triple(plan.get("matrix_xyz")) or ())))
-    if workflow_id == "spds_afi":
+    if workflow_id == "spafi":
         plan = _object(meta, "qa.spds_afi.v1")
         tr_s = plan.get("tr_s")
         tr_1, tr_2 = (tr_s if isinstance(tr_s, (list, tuple)) and len(tr_s) == 2

@@ -13,7 +13,7 @@ fi
 gui_python=$data_home/qa-acquisition/gui-venv/bin/python
 
 if [[ ! -x $gui_python ]]; then
-    printf 'QA Acquisition is not installed. Run bash "%s/install-qa-gui.sh" first.\n' "$repo_root" >&2
+    printf 'MaRLIS is not installed. Run bash "%s/install-marlis.sh" first.\n' "$repo_root" >&2
     exit 1
 fi
 

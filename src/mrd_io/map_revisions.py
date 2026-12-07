@@ -21,13 +21,13 @@ _STAGES = ("raw", "q_corrected", "snraware")
 _STAGE_NAMES = ("Raw", "Q-corrected", "SNRAware")
 _ENCODINGS = {
     "spds": "qa.spds.v1",
-    "spds_afi": "qa.spds_afi.v1",
+    "spafi": "qa.spds_afi.v1",
     "adc_map": "qa.adc.series",
     "rapid": "qa.rapid.series",
     "t1_map": "qa.relaxometry.series",
     "t2_map": "qa.relaxometry.series",
 }
-_FIELD_MAPS = {"spds", "spds_afi"}
+_FIELD_MAPS = {"spds", "spafi"}
 _DIFFUSION_MAPS = {"adc_map", "rapid"}
 _EXCLUDED = mrd.AcquisitionFlags.IS_NOISE_MEASUREMENT | mrd.AcquisitionFlags.IS_DUMMYSCAN_DATA
 

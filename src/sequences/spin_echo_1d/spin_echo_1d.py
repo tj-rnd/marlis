@@ -18,19 +18,18 @@ def build_spin_echo_1d(
     flip_exc_deg: float = 90.0,
     flip_ref_deg: float = 180.0,
     grad_ramp_time: float = 500e-6,
-    eddy_current_corr: float = 0.0,
+    readout_correction_s: float = 0.0,
     n_readout: int = 64,
     dwell: float = 50e-6,
     n_scans: int = 1,
     freq_offset: float = 0.0,
     tx_exc_phase_deg: float = 0.0,
     tx_ref_phase_deg: float = 0.0,
-    gradient_delay: float = 0.0,
 ) -> pp.Sequence:
     """Build one projection axis with matching prephaser and readout polarity.
 
-    Times are in seconds, FOV in metres and angles in degrees. Gradient
-    delay and eddy-current correction extend the plateau before ADC.
+    Times are in seconds, FOV in metres and angles in degrees. The
+    readout timing correction extends the plateau before ADC.
     Hardware gradient latency compensation belongs to the controller.
     """
     for name, count in (("n_readout", n_readout), ("n_scans", n_scans)):
@@ -39,7 +38,7 @@ def build_spin_echo_1d(
             raise ValueError(f"{name} must be a positive integer.")
     times = (te, tr, rf_duration, grad_ramp_time, dwell)
     settings = (fov, flip_exc_deg, flip_ref_deg, freq_offset, tx_exc_phase_deg,
-                tx_ref_phase_deg, gradient_delay, eddy_current_corr)
+                tx_ref_phase_deg, readout_correction_s)
     if axis not in ("x", "y", "z") or not np.all(np.isfinite(times + settings)) or min(*times, fov) <= 0:
         raise ValueError("Choose x/y/z, finite inputs, and positive times and FOV.")
     steps = rf_duration / system.rf_raster_time
@@ -58,19 +57,18 @@ def build_spin_echo_1d(
     )
     acquisition_time = n_readout * dwell
     ramp = grad_ramp_time
-    compensation = gradient_delay + eddy_current_corr
     pre_flat = acquisition_time / 2 - ramp / 2
-    if pre_flat < 0 or compensation < 0:
-        raise ValueError("Prephaser plateau and combined pre-ADC compensation must be nonnegative.")
-    if ramp + compensation < system.adc_dead_time:
+    if pre_flat < 0 or readout_correction_s < 0:
+        raise ValueError("Prephaser plateau and readout timing correction must be nonnegative.")
+    if ramp + readout_correction_s < system.adc_dead_time:
         raise ValueError("ADC dead time exceeds the intended acquisition delay.")
-    adc = pp.make_adc(n_readout, dwell=dwell, delay=ramp + compensation,
+    adc = pp.make_adc(n_readout, dwell=dwell, delay=ramp + readout_correction_s,
                       freq_offset=freq_offset, system=system)
     read_amplitude = 1 / (dwell * fov)
     pre = pp.make_trapezoid(axis, amplitude=read_amplitude, rise_time=ramp,
                             flat_time=pre_flat, fall_time=ramp, system=system)
     read = pp.make_trapezoid(axis, amplitude=read_amplitude, rise_time=ramp,
-                             flat_time=compensation + acquisition_time, fall_time=ramp, system=system)
+                             flat_time=readout_correction_s + acquisition_time, fall_time=ramp, system=system)
 
     exc_duration, ref_duration = pp.calc_duration(excitation), pp.calc_duration(refocusing)
     exc_center = excitation.delay + rf_duration / 2
@@ -96,7 +94,7 @@ def build_spin_echo_1d(
     for name, value in {
         "Name": "spin_echo_1d", "TE": te, "TR": tr, "FOV": fov, "Axis": axis,
         "ReadoutSamples": n_readout, "DwellTime": dwell, "Scans": n_scans,
-        "GradientDelay": gradient_delay, "EddyCurrentCorrection": eddy_current_corr,
+        "ReadoutCorrectionTime": readout_correction_s,
         "ADCShift": 0.0, "ReadGradient_Hz_per_m": read_amplitude,
         "PrephaserArea": pre.area, "GradientRampTime": ramp,
     }.items():

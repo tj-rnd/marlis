@@ -6,7 +6,7 @@
   "reply_buffer_mib": 32,
   "local_adaptation": "Separate request limit from reply buffer size; upstream sources unchanged.",
   "compiled_iface_sha256": "433ab0094ce765adf00cc483fd00e8f63f7e162f71f5426cf979e43d30e39404",
-  "sha256": "959a17babffd0ccd450d62b594adecf39c994adbe8b417ceba06c27eaa4164eb",
+  "sha256": "4618ebf3e0d9e720d00bcd14af4a6592fc297a03384b6f97ff5d9a7aafd1f454",
   "hardware_verified": false,
   "sources_sha256": {
     ".clang-format": "cf99aae9a4897957d54bc10fd426de4e5da34a75c9235b51ea41bdb07fad868e",

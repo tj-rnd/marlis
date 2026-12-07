@@ -2,37 +2,37 @@
 setlocal EnableExtensions DisableDelayedExpansion
 
 if not defined LOCALAPPDATA goto :noLocalAppData
-set "qaGuiEnv=%LOCALAPPDATA%\QA\gui-venv"
-set "qaGuiPython=%qaGuiEnv%\Scripts\python.exe"
+set "marlisEnv=%LOCALAPPDATA%\QA\gui-venv"
+set "marlisPython=%marlisEnv%\Scripts\python.exe"
 
 pushd "%~dp0."
 if errorlevel 1 goto :failed
-set "qaGuiPushed=1"
+set "marlisPushed=1"
 if not exist "requirements-gui.txt" goto :failed
 
-if not exist "%qaGuiPython%" (
-    echo Creating the local QA GUI environment...
+if not exist "%marlisPython%" (
+    echo Creating the local MaRLIS environment...
     py -3.14 -I -c "import sys" >nul 2>&1
     if not errorlevel 1 (
-        py -3.14 -I -m venv "%qaGuiEnv%"
+        py -3.14 -I -m venv "%marlisEnv%"
     ) else (
         python -I -c "import sys; raise SystemExit(sys.version_info[:2] != (3, 14))" >nul 2>&1
         if errorlevel 1 goto :noPython
-        python -I -m venv "%qaGuiEnv%"
+        python -I -m venv "%marlisEnv%"
     )
     if errorlevel 1 goto :failed
 )
 
-echo Installing the QA GUI requirements...
-"%qaGuiPython%" -I -B -m pip --disable-pip-version-check install --no-cache-dir -r "requirements-gui.txt"
+echo Installing the MaRLIS requirements...
+"%marlisPython%" -I -B -m pip --disable-pip-version-check install --no-cache-dir -r "requirements-gui.txt"
 if errorlevel 1 goto :failed
-"%qaGuiPython%" -I -B "src\gui\setup_config.py"
+"%marlisPython%" -I -B "src\gui\setup_config.py"
 if errorlevel 1 goto :failed
 set "PYTHONPATH=%CD%\src"
 set "MPLCONFIGDIR=%LOCALAPPDATA%\QA\matplotlib"
 rem Read installed dependency caches. Keep -B to prevent writes in OneDrive.
 set "PYTHONPYCACHEPREFIX="
-"%qaGuiPython%" -B -m gui %*
+"%marlisPython%" -B -m gui %*
 if errorlevel 1 goto :failed
 popd
 exit /b 0
@@ -43,10 +43,10 @@ goto :failed
 
 :noPython
 echo ERROR: This installer could not find Python 3.14 for Windows.
-echo Install Python 3.14 for Windows, then run "Install and Open QA GUI.cmd" again.
+echo Install Python 3.14 for Windows, then run "Install and Open MaRLIS.cmd" again.
 
 :failed
-if defined qaGuiPushed popd
-echo QA GUI setup did not finish. Review the message above and try again.
+if defined marlisPushed popd
+echo MaRLIS setup did not finish. Review the message above and try again.
 pause
 exit /b 1

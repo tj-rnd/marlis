@@ -15,7 +15,7 @@ _SPOILER_EXTENT_M = (0.22, 0.22, 0.22)
 
 
 @dataclass(frozen=True)
-class SpdsAfiPlan:
+class SpafiPlan:
     sequence: pp.Sequence
     matrix_xyz: tuple[int, int, int]
     fov_m: tuple[float, float, float]
@@ -32,7 +32,7 @@ class SpdsAfiPlan:
 
 
 @dataclass(frozen=True)
-class SpdsAfiTrPlan:
+class SpafiTrPlan:
     """Keep the geometry and RF-to-ADC timing shared by both TRs."""
 
     matrix_xyz: tuple[int, int, int]
@@ -93,14 +93,14 @@ class SpdsAfiTrPlan:
         _integer("Point index", index, 0)
         count = self.n_dummies if dummy else self.point_count
         if tr_index > 1 or index >= count:
-            raise ValueError("SPDS AFI TR or point index is outside the selected range.")
+            raise ValueError("SPAFI TR or point index is outside the selected range.")
         gradients = None if dummy else self._point_gradients(self.kspace_xyz[index])
         sequence = pp.Sequence(self._system)
         self._append_tr(sequence, tr_index, gradients)
         _check_timing(sequence)
         return sequence
 
-    def _assemble(self) -> SpdsAfiPlan:
+    def _assemble(self) -> SpafiPlan:
         sequence = pp.Sequence(self._system)
         sequence.add_block(pp.make_delay(_ceil_raster(_LEAD_IN_S, self._system.block_duration_raster)))
         for _ in range(self.n_dummies):
@@ -112,7 +112,7 @@ class SpdsAfiTrPlan:
                 self._append_tr(sequence, 0, gradients)
                 self._append_tr(sequence, 1, gradients)
         for key, value in {
-            "Name": "spds_afi",
+            "Name": "spafi",
             "Matrix": self.matrix_xyz,
             "FOV": self.fov_m,
             "RFToSampleTime": self.delay_s,
@@ -134,7 +134,7 @@ class SpdsAfiTrPlan:
         }.items():
             sequence.set_definition(key, value)
         _check_timing(sequence)
-        return SpdsAfiPlan(
+        return SpafiPlan(
             sequence, self.matrix_xyz, self.fov_m, self.delay_s, self.tr_s, self.flip_deg,
             self.rf_duration_s, float(self._system.gamma), self.indices_zyx, self.kspace_xyz,
             self.n_scans, self.dwell_s, self.freq_offset,
@@ -163,10 +163,10 @@ def _check_trs(tr_1: float, tr_2: float) -> None:
 def _check_timing(sequence: pp.Sequence) -> None:
     ok, errors = sequence.check_timing()
     if not ok:
-        raise ValueError(f"SPDS AFI Pulseq timing check failed: {errors}")
+        raise ValueError(f"SPAFI Pulseq timing check failed: {errors}")
 
 
-def estimate_spds_afi_scan_time(
+def estimate_spafi_scan_time(
     matrix_xyz: tuple[int, int, int], *, tr_1: float, tr_2: float, n_scans: int, n_dummies: int,
 ) -> float:
     """Return one lead-in plus all acquired and dummy pair durations in seconds."""
@@ -176,7 +176,7 @@ def estimate_spds_afi_scan_time(
     return float(_LEAD_IN_S + pair_count * (tr_1 + tr_2))
 
 
-def plan_spds_afi_trs(
+def plan_spafi_trs(
     *,
     system: pp.Opts,
     n_x: int = 16,
@@ -196,7 +196,7 @@ def plan_spds_afi_trs(
     spoiler_cycles: float = 80.0,
     spoiler_duration_s: float = 2e-3,
     freq_offset: float = 0.0,
-) -> SpdsAfiTrPlan:
+) -> SpafiTrPlan:
     """Plan a short/long TR pair for each Cartesian single-point encoding.
 
     All times are in seconds. The common delay runs from the RF centre
@@ -215,7 +215,7 @@ def plan_spds_afi_trs(
         raise ValueError("Supply positive, finite FOVs in physical XYZ.")
     times = (delay_s, rf_duration, dwell, grad_ramp_time)
     if not np.all(np.isfinite((*times, plateau_guard_s, flip_deg, freq_offset, system.gamma))):
-        raise ValueError("SPDS AFI requires finite inputs.")
+        raise ValueError("SPAFI requires finite inputs.")
     if min(times) <= 0 or plateau_guard_s < 0 or not 0 < flip_deg < 90 or system.gamma <= 0:
         raise ValueError("Use positive timings, a nonnegative plateau guard and a flip angle below 90 degrees.")
     if not np.all(np.isfinite((spoiler_cycles, spoiler_duration_s))) or min(spoiler_cycles, spoiler_duration_s) <= 0:
@@ -258,7 +258,7 @@ def plan_spds_afi_trs(
         raise ValueError("Spoiler exceeds the gradient limits. Increase spoiler duration or reduce spoiler cycles.") from error
     indices_zyx = np.argwhere(np.stack(tuple(_spds_mask_planes(matrix))))
     kspace_xyz = (indices_zyx[:, ::-1] - np.asarray(matrix) // 2) / fov
-    return SpdsAfiTrPlan(
+    return SpafiTrPlan(
         matrix, tuple(map(float, fov)), (float(tr_1), float(tr_2)), float(delay_s), float(flip_deg), float(rf_duration),
         indices_zyx, kspace_xyz, int(n_scans), int(n_dummies), float(dwell), float(freq_offset),
         float(spoiler_cycles), float(spoiler_duration_s), system, rf, adc,
@@ -266,15 +266,15 @@ def plan_spds_afi_trs(
     )
 
 
-def build_spds_afi(**parameters) -> SpdsAfiPlan:
+def build_spafi(**parameters) -> SpafiPlan:
     """Build the complete interleaved sequence, with one ADC pair at each point."""
-    return plan_spds_afi_trs(**parameters)._assemble()
+    return plan_spafi_trs(**parameters)._assemble()
 
 
-build_spds_afi.__signature__ = signature(plan_spds_afi_trs).replace(return_annotation=SpdsAfiPlan)
+build_spafi.__signature__ = signature(plan_spafi_trs).replace(return_annotation=SpafiPlan)
 
 
-def analyze_spds_afi(
+def analyze_spafi(
     image_after_long: ArrayLike,
     image_after_short: ArrayLike,
     *,

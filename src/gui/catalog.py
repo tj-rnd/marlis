@@ -29,7 +29,7 @@ from sequences.relaxometry.t1_map import DEFAULT_INVERSION_TIMES_S, DEFAULT_T1_T
 from sequences.relaxometry.t1_measurement import plan_t1_measurement
 from sequences.relaxometry.t2_measurement import build_t2_measurement
 from sequences.spds.spds import build_spds
-from sequences.spds.spds_afi import build_spds_afi
+from sequences.spds.spafi import build_spafi
 from sequences.spgr.spgr import build_spgr
 from sequences.spin_echo.shimming_se import build_shimming_se, run_shimming_se
 from sequences.spin_echo.spin_echo import build_spin_echo
@@ -53,7 +53,7 @@ from .relaxation_measurement_workflows import (
 from .relaxometry_workflows import (
     preview_t1_map, preview_t2_map, run_t1_map, run_t2_map, t1_acquisition_count, t1_duration, t2_duration,
 )
-from .spds_afi_workflow import preview_spds_afi, run_spds_afi, spds_afi_duration
+from .spafi_workflow import preview_spafi, run_spafi, spafi_duration
 from .spds_workflow import run_spds, spds_duration, spds_sampling
 from .spgr_workflow import run_spgr, spgr_duration
 from .measurement_workflows import gradient_trial_count, run_gradient_efficiency, run_projection, run_receiver_noise
@@ -99,9 +99,7 @@ _UNITS = {
     "recovery_delay_s": ("Recovery delay (ms)", 1e-3),
     "inversion_spoiler_flattop": ("Inversion spoiler flat-top (ms)", 1e-3),
     "grad_ramp_time": ("Gradient ramp time (µs)", 1e-6),
-    "gradient_delay": ("Gradient delay (µs)", 1e-6),
     "readout_correction_s": ("Readout timing correction (µs)", 1e-6),
-    "eddy_current_corr": ("Eddy current correction (µs)", 1e-6),
     "pe_flattop": ("Phase encoding flat-top (µs)", 1e-6),
     "diff_flat_time": ("Diff. flat time (ms)", 1e-3),
     "diff_ramp_time": ("Diff. ramp time (ms)", 1e-3),
@@ -393,14 +391,14 @@ WORKFLOWS = (
                  Parameter("threshold_fraction", "Magnitude threshold (%)", scale=.01, default=.10, minimum=0),
              ), spds_duration, run_spds, spds_sampling, requires_spectrum_sign=True,
              indexed_results=True, acquisition_count=lambda values: 2, preset_id="spds", preview=preview_spds),
-    Workflow("SPDS B₁ map", "Maps",
+    Workflow("SPAFI B₁ map", "Maps",
              tuple(replace(field, label="FOV X, Y, Z (cm)") if field.key == "fov_m"
                    else replace(field, label="Dummy pairs") if field.key == "n_dummies"
-                   else field for field in _fields(build_spds_afi)) + (
+                   else field for field in _fields(build_spafi)) + (
                  Parameter("threshold_fraction", "Magnitude threshold (%)", scale=.01, default=.10, minimum=0),
-             ), spds_afi_duration, run_spds_afi, spds_sampling, requires_spectrum_sign=True,
-             indexed_results=True, acquisition_count=lambda values: 1, preset_id="spds_afi",
-             preview=preview_spds_afi),
+             ), spafi_duration, run_spafi, spds_sampling, requires_spectrum_sign=True,
+             indexed_results=True, acquisition_count=lambda values: 1, preset_id="spafi",
+             preview=preview_spafi, preference_name="SPDS B₁ map"),
     Workflow("spgr", "Fast calibration",
              _fields(build_spgr, omit=("projection_axes",)) + (
                  Parameter("discard_repetitions", "Discard initial repetitions", minimum=0, integer=True, default=8),
@@ -420,3 +418,5 @@ WORKFLOWS = (
 PRESET_WORKFLOWS = {workflow.preset_id: workflow for workflow in WORKFLOWS}
 # Resolve saved presets and MRD inputs from the former duplicate catalog entry.
 PRESET_WORKFLOWS["dwi_echo_train_navigators"] = _DWI_ECHO_TRAIN
+
+SAVED_PRESET_WORKFLOWS = PRESET_WORKFLOWS | {"spds_afi": PRESET_WORKFLOWS["spafi"]}

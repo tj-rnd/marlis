@@ -167,6 +167,11 @@ def analyze_spds(
 ) -> SpdsAnalysis:
     """Return carrier-relative field offsets in T on the common image grid.
 
+    For the two-delay SPDS field-estimation method, see Borreguero J,
+    Galve F, Algarín JM, Alonso J. Zero-echo-time sequences in highly
+    inhomogeneous fields. Magn Reson Med. 2025;93(3):1190-1204.
+    https://doi.org/10.1002/mrm.30352
+
     By default, unwrap the phase difference spatially and independently
     within each connected signal region. The strongest shared-magnitude
     voxel anchors each region to the principal interval. The map retains

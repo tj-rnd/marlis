@@ -15,10 +15,10 @@ from control_system.interface import AdcWindow, Controller
 from mrd_io import MrdRun, MrdWriter, effective_dwell_s, read_mrd
 from mrd_io.map_revisions import is_map_revision
 from sequences.spds.reconstruction import reconstruct_spds_image
-from sequences.spds.spds_afi import SpdsAfiPlan, analyze_spds_afi
+from sequences.spds.spafi import SpafiPlan, analyze_spafi
 
 
-_NAME = "spds_afi"
+_NAME = "spafi"
 _ENCODING = "qa.spds_afi.v1"
 _PRODUCT = "qa.spds_afi.product"
 _UNIT = "qa.spds_afi.units"
@@ -29,7 +29,7 @@ _DTYPES = (np.complex64, np.complex64, np.float32)
 
 
 @dataclass(frozen=True)
-class SpdsAfiResult:
+class SpafiResult:
     images: tuple[NDArray[np.complex64], ...]
     b1_t: NDArray[np.float32] | None
     fov_m: tuple[float, float, float]
@@ -38,7 +38,7 @@ class SpdsAfiResult:
     dwell_s: float | None
 
 
-def _header(plan: SpdsAfiPlan, sign: int, threshold_fraction: float) -> mrd.Header:
+def _header(plan: SpafiPlan, sign: int, threshold_fraction: float) -> mrd.Header:
     nx, ny, nz = plan.matrix_xyz
     x_mm, y_mm, z_mm = (length * 1000 for length in plan.fov_m)
     space = mrd.EncodingSpaceType(
@@ -93,7 +93,7 @@ def _header(plan: SpdsAfiPlan, sign: int, threshold_fraction: float) -> mrd.Head
     )
 
 
-def _image(data: NDArray, index: int, plan: SpdsAfiPlan) -> mrd.Image:
+def _image(data: NDArray, index: int, plan: SpafiPlan) -> mrd.Image:
     axes = np.eye(3, dtype=np.float32)
     times = (plan.tr_s[1 - index],) if index < 2 else plan.tr_s
     return mrd.Image(
@@ -114,15 +114,15 @@ def _image(data: NDArray, index: int, plan: SpdsAfiPlan) -> mrd.Image:
     )
 
 
-def run_spds_afi_mrd(
-    controller: Controller, path: str | Path, *, plan: SpdsAfiPlan, spectrum_to_rf_sign: int,
+def run_spafi_mrd(
+    controller: Controller, path: str | Path, *, plan: SpafiPlan, spectrum_to_rf_sign: int,
     threshold_fraction: float = .10, on_window: Callable[[int, int], None] | None = None,
-) -> SpdsAfiResult:
+) -> SpafiResult:
     """Archive ADC windows as received and reconstruct the two images on completion."""
     if spectrum_to_rf_sign not in (-1, 1) or isinstance(spectrum_to_rf_sign, (bool, np.bool_)):
-        raise ValueError("SPDS AFI requires a verified spectrum-to-RF sign.")
+        raise ValueError("SPAFI requires a verified spectrum-to-RF sign.")
     if not np.isfinite(threshold_fraction) or not 0 <= threshold_fraction < 1:
-        raise ValueError("SPDS AFI mask threshold must be in [0, 1).")
+        raise ValueError("SPAFI mask threshold must be in [0, 1).")
 
     points = len(plan.indices_zyx)
     total = 2 * points * plan.n_scans
@@ -145,10 +145,10 @@ def run_spds_afi_mrd(
 
         run = run_acquisition(controller, plan.sequence, on_window=receive)
         if run.outcome.status != "completed":
-            raise RuntimeError(f"{run.outcome.detail or 'SPDS AFI acquisition failed.'} Partial MRD at {path}")
+            raise RuntimeError(f"{run.outcome.detail or 'SPAFI acquisition failed.'} Partial MRD at {path}")
         dwell = run.windows[0].dwell_s
         if len(run.windows) != total or any(window.dwell_s != dwell for window in run.windows):
-            raise ValueError(f"SPDS AFI requires all planned windows at a common effective dwell. Partial MRD at {path}")
+            raise ValueError(f"SPAFI requires all planned windows at a common effective dwell. Partial MRD at {path}")
 
         samples = np.stack([window.samples for window in run.windows]).astype(np.complex64)
         images = tuple(
@@ -160,44 +160,44 @@ def run_spds_afi_mrd(
         )
         for index, image in enumerate(images):
             writer.append_image(_image(image, index, plan))
-        b1_t = analyze_spds_afi(
+        b1_t = analyze_spafi(
             *images, tr_s=plan.tr_s, rf_duration_s=plan.rf_duration_s,
             gamma_hz_per_t=plan.gamma_hz_per_t, threshold_fraction=threshold_fraction,
         )
         writer.append_image(_image(b1_t, 2, plan))
         writer.finish("completed")
-    return read_spds_afi_mrd(path)
+    return read_spafi_mrd(path)
 
 
 def _image_meta(image: mrd.Image, key: str) -> str:
     values = image.meta.get(key, [])
     if len(values) != 1:
-        raise ValueError(f"Expected one SPDS AFI derived image metadata entry for {key}.")
+        raise ValueError(f"Expected one SPAFI derived image metadata entry for {key}.")
     return values[0].value
 
 
-def read_spds_afi_mrd(path: str | Path | MrdRun) -> SpdsAfiResult:
+def read_spafi_mrd(path: str | Path | MrdRun) -> SpafiResult:
     """Read the archived AFI images and expose the map only for a complete run."""
     run = path if isinstance(path, MrdRun) else read_mrd(path)
     info, params = run.header.measurement_information, run.header.user_parameters
     if info is None or info.sequence_name != _NAME or params is None:
-        raise ValueError("This MRD does not identify an SPDS AFI acquisition.")
+        raise ValueError("This MRD does not identify an SPAFI acquisition.")
     rows = [record.value for record in params.user_parameter_string if record.name == _ENCODING]
     if len(rows) != 1:
-        raise ValueError("Expected one SPDS AFI encoding record.")
+        raise ValueError("Expected one SPAFI encoding record.")
     try:
         meta = json.loads(rows[0])
         fov = tuple(float(value) for value in meta["fov_m_xyz"])
         tr_s = tuple(float(value) for value in meta["tr_s"])
         matrix_xyz = tuple(meta["matrix_xyz"])
     except (KeyError, TypeError, ValueError, OverflowError) as error:
-        raise ValueError("Invalid SPDS AFI encoding metadata.") from error
+        raise ValueError("Invalid SPAFI encoding metadata.") from error
     original = tuple(image for image in run.images if not is_map_revision(image))
     if (len(fov) != 3 or len(tr_s) != 2 or len(matrix_xyz) != 3
             or any(type(size) is not int or size < 1 for size in matrix_xyz)
             or not np.all(np.isfinite((*fov, *tr_s))) or min(fov) <= 0 or not 0 < tr_s[0] < tr_s[1]
             or len(original) > 3):
-        raise ValueError("Invalid SPDS AFI image geometry or repetition times.")
+        raise ValueError("Invalid SPAFI image geometry or repetition times.")
 
     images = []
     b1_t = None
@@ -209,12 +209,12 @@ def read_spds_afi_mrd(path: str | Path | MrdRun) -> SpdsAfiResult:
                 or not np.array_equal(image.head.field_of_view, field_of_view_mm)
                 or _image_meta(image, _PRODUCT) != _PRODUCTS[index]
                 or _image_meta(image, _UNIT) != _UNITS[index]):
-            raise ValueError("Unexpected SPDS AFI image or geometry.")
+            raise ValueError("Unexpected SPAFI image or geometry.")
         if index < 2:
             images.append(image.data[0])
         elif run.status == "completed":
             b1_t = image.data[0]
     if run.status == "completed" and (len(images) != 2 or b1_t is None):
-        raise ValueError("The completed SPDS AFI MRD is missing images or its B1+ map.")
+        raise ValueError("The completed SPAFI MRD is missing images or its B1+ map.")
     dwell = effective_dwell_s(run.acquisitions[0]) if run.acquisitions else None
-    return SpdsAfiResult(tuple(images), b1_t, fov, tr_s, run.status, dwell)
+    return SpafiResult(tuple(images), b1_t, fov, tr_s, run.status, dwell)

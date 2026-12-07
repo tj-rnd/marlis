@@ -2,13 +2,14 @@
 
 ## Windows launchers
 
-From the repository folder, double-click **Install and Open QA GUI.cmd** on
+From the repository folder, double-click **Install and Open MaRLIS.cmd** on
 first use or after the requirements change. It needs Python 3.14 and
 installs into `%LOCALAPPDATA%\QA\gui-venv` on the current PC, outside
 OneDrive. The installer keeps its terminal visible for installation and
 startup output. It prepares the local configuration for opening the GUI
-and previewing sequences. Once installed, double-click **Open QA GUI.wsf**
-to open the application without a terminal. **Run** starts an acquisition.
+and previewing sequences. Once installed, double-click **Open MaRLIS.cmd**.
+A console may appear briefly while the launcher starts MaRLIS in a separate
+process. **Run** starts an acquisition.
 
 ## Ubuntu launchers
 
@@ -17,24 +18,24 @@ install `python3-venv` with `sudo apt install python3-venv`. Run the installer
 from the repository root.
 
 ```bash
-bash ./install-qa-gui.sh
+bash ./install-marlis.sh
 ```
 
 The installer creates a per-user environment outside the repository and
-registers **QA Acquisition** in the Applications menu. It prepares the
+registers **MaRLIS** in the Applications menu. It prepares the
 same local configuration as the Windows installer. Run the installer
-again after moving the checkout or updating its requirements. Repeat
+again after moving the checkout, updating its requirements, or updating the launcher names. Repeat
 any GUI options you want to keep in the menu shortcut.
 
 ### Test without a scanner
 
 1. Use a fresh checkout and run the installer while the scanner is unavailable.
-2. Run `bash ./open-qa-gui.sh --help` in a terminal to check the entry point.
-3. Open **QA Acquisition** from the Applications menu. The window should
+2. Run `bash ./open-marlis.sh --help` in a terminal to check the entry point.
+3. Open **MaRLIS** from the Applications menu. The window should
    open without a terminal, with `data/` as the default output directory
    on first use and **Run** disabled while the scanner is unavailable.
 
-If the menu launch fails, run `bash ./open-qa-gui.sh` in a terminal to see
+If the menu launch fails, run `bash ./open-marlis.sh` in a terminal to see
 its output.
 
 ## Manual launch
@@ -146,7 +147,7 @@ in the MRD.
 | Spin Echo 1D | Spin echo projection, Gradient efficiency | |
 | RARE | RARE, RARE echo train | |
 | DWI | DWI, DWI echo train, ADC Map, RAPID | |
-| Maps | SPDS B₀ map | |
+| Maps | SPDS B₀ map, SPAFI B₁ map | |
 | Fast calibration | spgr | |
 | Noise | Noise, Noise Profile | |
 | External | Pulseq file, Pulseq folder | |

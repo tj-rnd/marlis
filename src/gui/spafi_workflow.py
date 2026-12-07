@@ -1,11 +1,11 @@
-"""Adapt interleaved SPDS AFI to the desktop and historical result views."""
+"""Adapt interleaved SPAFI to the desktop and historical result views."""
 
 from time import monotonic
 
 import numpy as np
 
-from mrd_io.workflows.spds_afi_mrd import run_spds_afi_mrd
-from sequences.spds.spds_afi import analyze_spds_afi, build_spds_afi, estimate_spds_afi_scan_time, plan_spds_afi_trs
+from mrd_io.workflows.spafi_mrd import run_spafi_mrd
+from sequences.spds.spafi import analyze_spafi, build_spafi, estimate_spafi_scan_time, plan_spafi_trs
 
 from .preview_plan import PreviewSelection, SequencePreviewPlan
 from .spds_workflow import _field_zero_fill, _image_volume
@@ -15,15 +15,15 @@ from .workflows import Execution, Progress, RunResult, Values, VolumeView, _save
 _MAP_LABEL = "B₁⁺ map"
 
 
-def spds_afi_duration(values: Values) -> float:
+def spafi_duration(values: Values) -> float:
     matrix = values["n_x"], values["n_y"], values["n_z"]
-    return estimate_spds_afi_scan_time(matrix, tr_1=values["tr_1"], tr_2=values["tr_2"],
+    return estimate_spafi_scan_time(matrix, tr_1=values["tr_1"], tr_2=values["tr_2"],
                                        n_scans=values["n_scans"], n_dummies=values["n_dummies"])
 
 
-def preview_spds_afi(system, values: Values, scanner=None) -> SequencePreviewPlan:
+def preview_spafi(system, values: Values, scanner=None) -> SequencePreviewPlan:
     parameters = {key: value for key, value in values.items() if key != "threshold_fraction"}
-    plan = plan_spds_afi_trs(system=system, **parameters)
+    plan = plan_spafi_trs(system=system, **parameters)
     intervals = tuple(f"{name} · {tr * 1000:.5g} ms"
                       for name, tr in zip(("Short TR", "Long TR"), plan.tr_s, strict=True))
     kinds = ("Imaging point", "Dummy TR") if plan.n_dummies else ("Imaging point",)
@@ -37,7 +37,7 @@ def preview_spds_afi(system, values: Values, scanner=None) -> SequencePreviewPla
     )
 
 
-def spds_afi_result_views(
+def spafi_result_views(
     result, *, threshold_fraction=None, spectrum_to_rf_sign=None, rf_duration_s=None, gamma_hz_per_t=None,
 ) -> tuple[tuple[str, VolumeView], ...]:
     """Present images in signal-ratio order, followed by the field map."""
@@ -52,7 +52,7 @@ def spds_afi_result_views(
         valid = field[np.isfinite(field)]
         high = float(valid.max()) if valid.size else 0.0
         def estimate(long, short):
-            return analyze_spds_afi(
+            return analyze_spafi(
                 long, short, tr_s=result.tr_s, rf_duration_s=rf_duration_s,
                 gamma_hz_per_t=gamma_hz_per_t, threshold_fraction=threshold_fraction,
             )
@@ -69,26 +69,26 @@ def spds_afi_result_views(
     return tuple(views)
 
 
-def run_spds_afi(execution: Execution, values: Values) -> RunResult:
+def run_spafi(execution: Execution, values: Values) -> RunResult:
     parameters = values.copy()
     threshold = parameters.pop("threshold_fraction")
-    plan = build_spds_afi(system=execution.controller.system, **parameters)
+    plan = build_spafi(system=execution.controller.system, **parameters)
     next_update = 0.0
 
     def report_window(completed, total):
         nonlocal next_update
         now = monotonic()
         if now >= next_update or completed == total:
-            execution.report(Progress(f"SPDS AFI windows {completed} of {total}", completed, total))
+            execution.report(Progress(f"SPAFI windows {completed} of {total}", completed, total))
             next_update = now + .2
 
-    path, result = _save_run(execution, "spds_afi", lambda path: run_spds_afi_mrd(
+    path, result = _save_run(execution, "spafi", lambda path: run_spafi_mrd(
         execution.controller, path, plan=plan, spectrum_to_rf_sign=execution.spectrum_sign,
         threshold_fraction=threshold, on_window=report_window,
     ))
     if result.status != "completed" or result.b1_t is None:
-        raise RuntimeError(f"SPDS AFI field map unavailable. MRD: {path}")
-    views = spds_afi_result_views(
+        raise RuntimeError(f"SPAFI field map unavailable. MRD: {path}")
+    views = spafi_result_views(
         result, threshold_fraction=threshold, spectrum_to_rf_sign=execution.spectrum_sign,
         rf_duration_s=plan.rf_duration_s, gamma_hz_per_t=plan.gamma_hz_per_t,
     )
