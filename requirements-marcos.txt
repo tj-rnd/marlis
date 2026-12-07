@@ -1,6 +1,6 @@
 -r requirements.txt
 
 # MaRCoS preparation, streaming and receiver processing.
-marcos-client @ git+https://github.com/marcos-mri/marcos.git@113fac6b9dd3ac9b0f2f0c794c2060d9bcea63a1#subdirectory=client
+marcos-client @ git+https://github.com/marcos-mri/marcos.git@9fe64d1a2587833ee44e432c77ae4378fe76d530#subdirectory=client
 marga-pulseq==0.2.2
 msgpack==1.2.4

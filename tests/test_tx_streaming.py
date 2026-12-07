@@ -1,7 +1,10 @@
 """Offline MaRLIS coverage for the MaRCoS TX streaming adapter."""
 
 from dataclasses import replace
+import json
 from pathlib import Path
+from struct import pack
+from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase
@@ -17,7 +20,8 @@ from marcos_client.tx_stream import (
     TxStreamResult,
 )
 
-from control_system.marcos import adapter as marcos
+from control_system.marcos import adapter as marcos, ini_red_pitaya_streaming as initializer
+from control_system.marcos.deployment import load_server_manifest
 from control_system.marcos.receiver import decimate
 from control_system.marcos.settings import load_settings
 from control_system.marcos.tx_streaming import prepare_startup
@@ -53,8 +57,9 @@ class TxStreamingTests(TestCase):
         ))
         self.query = self.enterContext(patch.object(marcos, "query_tx_stream", autospec=True))
         self.query.return_value = TxStreamCapabilities(
-            max_words=16_777_216, max_frame_words=16_384, min_start_ticks=6_250_000,
-            park_words=PARK_WORDS, idle=True,
+            max_words=64 * 1024**2, max_frame_words=16_384, min_start_ticks=6_250_000,
+            park_words=PARK_WORDS, idle=True, protocol="TXS2", buffer_words=1024**2,
+            max_prefill_words=65_531,
         )
         self.run_stream = self.enterContext(patch.object(marcos, "run_tx_stream", autospec=True))
 
@@ -88,7 +93,7 @@ class TxStreamingTests(TestCase):
         result = self.controller.run(prepared, windows.append)
         self.assertEqual(result.status, "completed", result.detail)
         self.assertEqual(self.connect.call_count, 2)
-        self.assertIs(self.query.call_args.args[0], self.status_socket)
+        self.query.assert_called_once_with(self.status_socket, timeout=2.0, prefer_ring=True)
         self.run_stream.assert_called_once()
 
         clock_hz = self.whole_settings.fpga_clock_mhz * 1e6
@@ -184,7 +189,7 @@ class TxStreamingTests(TestCase):
 
     def test_startup_keeps_the_rest_of_the_compiler_lazy(self):
         chunks = (
-            bytes.fromhex("01000000 02000000"),
+            pack("<2I", 0x02FFFFFF, 0),
             bytes.fromhex("03000000 04000000"),
             bytes.fromhex("05000000 00000001"),
         )
@@ -208,9 +213,86 @@ class TxStreamingTests(TestCase):
         self.assertEqual(tuple(tail), chunks[1:])
         self.assertEqual(consumed, list(chunks))
 
+    def test_precompiled_tx_streaming_does_not_apply_the_whole_limit(self):
+        with (patch.object(marcos, "REQUEST_LIMIT_BYTES", 1),
+              patch.object(marcos, "plan_incremental", side_effect=marcos.IncrementalUnavailable)):
+            prepared = self.controller.prepare(self.sequence)
+            self.assertIsNotNone(prepared.machine_code)
+            self.assertIsNone(prepared.request_bytes)
+            whole = marcos.MarcosAdapter((self.whole_settings, self.system, self.scanner))
+            with self.assertRaisesRegex(ValueError, "QA cap"):
+                whole.prepare(self.sequence)
+        self.connect.assert_not_called()
+
+    def test_compiled_program_larger_than_ring_drains_lazy_bounded_tail(self):
+        caps = replace(self.query.return_value, buffer_words=3, max_prefill_words=2, max_frame_words=2)
+        code = pack("<7I", 0x02FFFFFF, 0, 0, 0, 0, 0, 0x01000000)
+        cancel = Event()
+        startup, tail, capacity = prepare_startup(code, None, caps, 125e6, cancel)
+        self.assertEqual(startup, code[:12])
+        self.assertEqual(capacity, 7)
+        self.assertEqual(tuple(tail), (code[12:20], code[20:]))
+
+        _, tail, _ = prepare_startup(code, None, caps, 125e6, cancel)
+        self.assertEqual(next(tail), code[12:20])
+        cancel.set()
+        with self.assertRaises(TxStreamCancelled):
+            next(tail)
+
+    def test_incremental_prefix_cannot_overfill_the_arm_ring(self):
+        caps = replace(self.query.return_value, buffer_words=3)
+        consumed = []
+        closed = []
+
+        def pieces():
+            try:
+                for index in range(3):
+                    consumed.append(index)
+                    yield pack("<2I", 0x02FFFFFF, 0)
+            finally:
+                closed.append(True)
+
+        plan = SimpleNamespace(
+            piece_count=3, piece_word_limits=(2, 2, 2), piece_end_ticks=(1, 2, 3),
+            maximum_words=6, iter_bytes=pieces,
+        )
+        with self.assertRaisesRegex(ValueError, "ARM ring capacity"):
+            prepare_startup(None, plan, caps, 125e6, Event())
+        self.assertEqual(consumed, [0, 1])
+        self.assertEqual(closed, [True])
+
+    def test_admitted_time_beyond_fpga_prefill_cannot_satisfy_the_reserve(self):
+        caps = replace(self.query.return_value, buffer_words=3, max_prefill_words=2)
+        code = pack("<5I", 0, 0, 0x02FFFFFF, 0, 0x01000000)
+        with self.assertRaisesRegex(ValueError, "FPGA prefill time"):
+            prepare_startup(code, None, caps, 125e6, Event())
+
+    def test_initializer_explicitly_queries_ring_capability(self):
+        with patch.object(initializer, "query_tx_stream", return_value=self.query.return_value) as query:
+            initializer._check_startup(self.stream_settings, tx_streaming=True)
+        query.assert_called_once_with(self.status_socket, prefer_ring=True)
+
+    def test_legacy_manifest_can_still_be_loaded_for_whole_upload(self):
+        with TemporaryDirectory() as directory:
+            bundle = Path(directory)
+            path = bundle / "server" / "manifest.json"
+            path.parent.mkdir()
+            values = {
+                "server_version": "1.0.7", "sha256": "a" * 64, "port": 11111,
+                "request_limit_mib": 160, "reply_buffer_mib": 32,
+                "tx_streaming_flag": "--experimental-tx-streaming-gpa-fhdo",
+            }
+            path.write_text(json.dumps({**values, "tx_streaming_protocol": "TXS1"}), encoding="utf-8")
+            legacy = load_server_manifest(bundle)
+            legacy.require_port(11111)
+            with self.assertRaisesRegex(ValueError, "TXS2"):
+                legacy.require_tx_streaming()
+            path.write_text(json.dumps({**values, "tx_streaming_protocol": "TXS2"}), encoding="utf-8")
+            load_server_manifest(bundle).require_tx_streaming()
+
     def _reply(self, startup, *, chunks, pairs):
         return TxStreamResult(
-            ready=TxStreamReady("0" * 32, len(startup) // 4, 6_250_000),
+            ready=TxStreamReady("0" * 32, len(startup) // 4, 6_250_000, 6_250_000, len(startup) // 4),
             rx_chunks=chunks, verified_pairs=pairs,
             replies={"run_seq": 0, "set_gpa_zero_words": 0}, status={}, client_errors=(),
         )

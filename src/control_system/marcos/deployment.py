@@ -13,7 +13,7 @@ REMOTE_SERVER = f"{REMOTE_DIRECTORY}/marcos_server"
 REQUEST_LIMIT_MIB = 160
 REPLY_BUFFER_MIB = 32
 DEFAULT_SERVER_PORT = 11111
-TX_STREAMING_PROTOCOL = "TXS1"
+TX_STREAMING_PROTOCOL = "TXS2"
 TX_STREAMING_SERVER_FLAG = "--experimental-tx-streaming-gpa-fhdo"
 FPGA_SUFFIXES = ("bit", "bit.bin", "dtbo")
 _SHA256 = re.compile(r"[a-f0-9]{64}")
@@ -61,7 +61,7 @@ def load_server_manifest(directory: Path | None = None) -> ServerManifest:
             or payload.get("reply_buffer_mib") != REPLY_BUFFER_MIB):
         raise ValueError(f"MaRCoS server limits in {path} must be {REQUEST_LIMIT_MIB} MiB in and {REPLY_BUFFER_MIB} MiB out.")
     protocol = payload.get("tx_streaming_protocol")
-    if protocol is not None and (protocol != TX_STREAMING_PROTOCOL
+    if protocol is not None and (protocol not in ("TXS1", TX_STREAMING_PROTOCOL)
                                  or payload.get("tx_streaming_flag") != TX_STREAMING_SERVER_FLAG):
         raise ValueError(f"Invalid TX streaming capability in {path}.")
     return ServerManifest(digest, version, port, protocol)

@@ -180,7 +180,7 @@ class MarcosAdapter:
                     tx_plan = plan_incremental(inputs.channels, inputs.grad_board,
                                                inputs.initial_bufs, inputs.latencies)
                 except IncrementalUnavailable:
-                    # TXS1 also supports complete preloads for short programs.
+                    # TXS2 can also stream a compiled program in bounded pieces.
                     pass
                 cic_factors = inputs.rx_cic_factors
                 effective_hz = inputs.lo_frequencies_mhz[0] * 1e6
@@ -194,12 +194,13 @@ class MarcosAdapter:
                     experiment.compile()
                 # Experiment has no public compiled-program export.
                 machine_code = experiment._machine_code.astype("<u4", copy=False).tobytes()
-                packet = server_comms.construct_packet(
-                    {"run_seq": machine_code}, params={"stream_response": True},
-                )
-                request_bytes = len(msgpack.packb(packet))
-                if request_bytes > REQUEST_LIMIT_BYTES:
-                    raise ValueError(f"MaRCoS request is {request_bytes} bytes, above the 160 MiB QA cap.")
+                if settings.transfer_mode == "whole":
+                    packet = server_comms.construct_packet(
+                        {"run_seq": machine_code}, params={"stream_response": True},
+                    )
+                    request_bytes = len(msgpack.packb(packet))
+                    if request_bytes > REQUEST_LIMIT_BYTES:
+                        raise ValueError(f"MaRCoS request is {request_bytes} bytes, above the 160 MiB QA cap.")
 
         normal_decimation = not events.rf_windows_us or name in (
             "spin_echo_1d", "spds", "spafi", "spds_afi", "rare_echo_train", "dwi_echo_train",
@@ -334,7 +335,7 @@ class MarcosAdapter:
     def _query_tx_stream(self, endpoint: tuple[str, int]):
         timeout = self._settings.socket_timeout_s
         with socket.create_connection(endpoint, timeout) as status:
-            return query_tx_stream(status, timeout=min(timeout, 2.0))
+            return query_tx_stream(status, timeout=min(timeout, 2.0), prefer_ring=True)
 
     def _run_tx_stream(
         self, prepared: PreparedMarcos, on_window: WindowCallback, control: RunControl | None,
@@ -361,7 +362,7 @@ class MarcosAdapter:
                     control.stop_error = detail
                 return RunOutcome("failed", detail)
             if prepared.park_words != caps.park_words:
-                return RunOutcome("failed", "The MaRCoS gradient park profile differs from the TXS1 endpoint.")
+                return RunOutcome("failed", "The MaRCoS gradient park profile differs from the TXS2 endpoint.")
             startup, tail, capacity = prepare_startup(
                 prepared.machine_code, prepared.tx_plan, caps, self._settings.fpga_clock_mhz * 1e6, cancel,
             )

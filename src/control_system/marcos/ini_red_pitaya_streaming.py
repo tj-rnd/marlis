@@ -19,7 +19,7 @@ import numpy as np
 
 from control_system.marcos.deployment import (
     DEFAULT_DEPLOYMENT_DIRECTORY, REMOTE_DIRECTORY, REMOTE_SERVER, REPLY_BUFFER_MIB,
-    REQUEST_LIMIT_MIB, TX_STREAMING_SERVER_FLAG, load_server_manifest, verify_bundle,
+    REQUEST_LIMIT_MIB, TX_STREAMING_PROTOCOL, TX_STREAMING_SERVER_FLAG, load_server_manifest, verify_bundle,
 )
 from control_system.marcos.settings import MarcosSettings, load_hardware_settings, make_marcos_config
 from run_settings import resolve_repository_path
@@ -70,7 +70,7 @@ def _check_startup(settings: MarcosSettings, *, tx_streaming: bool = False) -> N
         try:
             with socket.create_connection((settings.host, settings.port), timeout=1) as status:
                 if tx_streaming:
-                    capabilities = query_tx_stream(status)
+                    capabilities = query_tx_stream(status, prefer_ring=True)
                     if not capabilities.idle:
                         raise RuntimeError("MaRCoS TX streaming started with a busy FPGA.")
                     return
@@ -154,7 +154,7 @@ def initialize_red_pitaya(settings: MarcosSettings, directory: Path | None = Non
     remote(load_fpga)
     _start_server(ssh, host, tx_streaming=tx_streaming)
     _check_startup(settings, tx_streaming=tx_streaming)
-    mode = "TX streaming (TXS1)" if tx_streaming else "Whole upload"
+    mode = f"TX streaming ({TX_STREAMING_PROTOCOL})" if tx_streaming else "Whole upload"
     print(f"READY: MaRCoS {manifest.version}, {mode}, SHA256 {expected_hash}")
     print(f"Request limit: {REQUEST_LIMIT_MIB} MiB. Reply buffer: {REPLY_BUFFER_MIB} MiB.")
     print(f"Running {REMOTE_SERVER}. The original /root/marcos_server is preserved.")
