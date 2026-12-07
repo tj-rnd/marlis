@@ -86,6 +86,11 @@ class RunTiming:
         self._update(timing, now + timing.duration_s)
 
     def window(self, timing: SequenceTiming, index: int, now: float) -> None:
+        if self._active_since is None:
+            # TX streaming can report its first window before the final upload.
+            if self._elapsed_s is None:
+                self._elapsed_s = 0.0
+            self._active_since = now
         end = now + max(0.0, timing.duration_s - timing.adc_end_s[index])
         self._update(timing, end)
 

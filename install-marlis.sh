@@ -3,7 +3,7 @@ set -eu
 
 if [[ ${1:-} == --help ]]; then
     printf '%s\n' 'Usage: bash ./install-marlis.sh [GUI options]' \
-        'Install MaRLIS and register its menu entry for the current user.' \
+        'Install MaRLIS TX streaming and register its menu entry for the current user.' \
         'GUI options are saved in the menu entry.'
     exit 0
 fi
@@ -13,10 +13,14 @@ data_home=${XDG_DATA_HOME:-"$HOME/.local/share"}
 if [[ $data_home != /* ]]; then
     data_home=$HOME/.local/share
 fi
-marlis_data=$data_home/qa-acquisition
-venv=$marlis_data/gui-venv
+marlis_data=$data_home/qa-acquisition/tx-streaming
+venv=${MARLIS_TX_STREAMING_VENV:-"$marlis_data/gui-venv"}
+if [[ $venv != /* ]]; then
+    printf '%s\n' 'MARLIS_TX_STREAMING_VENV must be an absolute path.' >&2
+    exit 1
+fi
 gui_python=$venv/bin/python
-menu_entry=$data_home/applications/qa-acquisition.desktop
+menu_entry=$data_home/applications/marlis-tx-streaming.desktop
 
 mkdir -p -- "$marlis_data"
 exec 9>"$marlis_data/install.lock"
@@ -43,7 +47,7 @@ printf '%s\n' 'Installing the MaRLIS requirements...'
 "$gui_python" -I -B "$repo_root/src/gui/setup_config.py"
 /bin/bash "$repo_root/open-marlis.sh" --help >/dev/null
 
-"$gui_python" -I -B - "$repo_root" "$menu_entry" "$@" <<'PY'
+"$gui_python" -I -B - "$repo_root" "$menu_entry" "$venv" "$@" <<'PY'
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -56,21 +60,23 @@ def quote_exec_argument(value):
     return f'"{escaped}"'
 
 
-root, entry = map(Path, sys.argv[1:3])
+root, entry, venv = map(Path, sys.argv[1:4])
 launcher = root / "open-marlis.sh"
-arguments = " ".join(quote_exec_argument(value) for value in (str(launcher), *sys.argv[3:]))
+arguments = " ".join(quote_exec_argument(value) for value in (
+    f"MARLIS_TX_STREAMING_VENV={venv}", "/bin/bash", str(launcher), *sys.argv[4:],
+))
 entry.parent.mkdir(parents=True, exist_ok=True)
 with TemporaryDirectory(prefix=".qa-acquisition-", dir=entry.parent) as temp:
     staged = Path(temp) / entry.name
     staged.write_text(
         "[Desktop Entry]\n"
         "Type=Application\n"
-        "Name=MaRLIS\n"
-        f"Exec=/bin/bash {arguments}\n"
+        "Name=MaRLIS TX streaming\n"
+        f"Exec=/usr/bin/env {arguments}\n"
         "Terminal=false\n",
         encoding="utf-8",
     )
     staged.replace(entry)
 PY
 
-printf '%s\n' 'Installed. Open MaRLIS from the Applications menu.'
+printf '%s\n' 'Installed. Open MaRLIS TX streaming from the Applications menu.'

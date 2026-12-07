@@ -1,10 +1,25 @@
 # Desktop acquisition
 
+## Run the two checkouts
+
+Keep the normal MaRLIS checkout on `main` and use a separate checkout on
+`tx_streaming`, for example `marlis-tx-streaming`. Run each checkout's installer
+once, then start MaRLIS with its own opener. The TX streaming branch installs
+its commit-pinned MaRCoS client with Git into a separate per-user environment.
+Keep scanner profiles, controller settings and run configuration local to each
+checkout. Copy any existing settings you need into the new checkout before
+changing them. The **MaRLIS TX streaming** window also keeps its own desktop
+preferences (such as the last output folder and workflow parameters).
+
+Set `MARLIS_TX_STREAMING_VENV` to an absolute path to use a different local
+environment. Use the same setting during installation and when opening this
+checkout from a terminal.
+
 ## Windows launchers
 
 From the repository folder, double-click **Install and Open MaRLIS.cmd** on
 first use or after the requirements change. It needs Python 3.14 and
-installs into `%LOCALAPPDATA%\QA\gui-venv` on the current PC, outside
+installs into `%LOCALAPPDATA%\QA\tx-streaming\gui-venv` on the current PC, outside
 OneDrive. The installer keeps its terminal visible for installation and
 startup output. It prepares the local configuration for opening the GUI
 and previewing sequences. Once installed, double-click **Open MaRLIS.cmd**.
@@ -21,17 +36,18 @@ from the repository root.
 bash ./install-marlis.sh
 ```
 
-The installer creates a per-user environment outside the repository and
-registers **MaRLIS** in the Applications menu. It prepares the
-same local configuration as the Windows installer. Run the installer
-again after moving the checkout, updating its requirements, or updating the launcher names. Repeat
-any GUI options you want to keep in the menu shortcut.
+The installer creates a per-user environment under
+`${XDG_DATA_HOME:-$HOME/.local/share}/qa-acquisition/tx-streaming/gui-venv`
+and registers **MaRLIS TX streaming** in the Applications menu. Choose
+**MaRLIS** to open the existing main checkout. To update the TX streaming
+shortcut, run the installer again from this checkout with the GUI options
+you want it to keep.
 
 ### Test without a scanner
 
 1. Use a fresh checkout and run the installer while the scanner is unavailable.
 2. Run `bash ./open-marlis.sh --help` in a terminal to check the entry point.
-3. Open **MaRLIS** from the Applications menu. The window should
+3. Open **MaRLIS TX streaming** from the Applications menu. The window should
    open without a terminal, with `data/` as the default output directory
    on first use and **Run** disabled while the scanner is unavailable.
 
@@ -89,11 +105,11 @@ Open the GUI with the standard launcher. The bundled build uses port
 `11111`. The PC uses the host in the controller TOML and needs the
 existing authorized OpenSSH client access to the board.
 
-On startup a bounded SSH probe compares the running server's process
-path and executable SHA-256 against the bundle's manifest. The probe
-leaves the server and FPGA alone. **MaRCoS server running** means it
-found the expected process. **MaRCoS initialization needed** means
-the process is absent or has a different hash. **MaRCoS status
+On startup a bounded SSH probe checks the server process path, executable
+SHA-256 and whether it was started in the selected transfer mode. The probe
+leaves the server and FPGA alone. **MaRCoS server running** means it found a
+matching process. **MaRCoS initialization needed** means the expected
+process, hash or transfer mode does not match. **MaRCoS status
 unavailable** means the probe could not determine the state.
 
 With the board connected and idle, select **Connect to Red Pitaya** if
@@ -106,6 +122,35 @@ supported workflow after recognition or successful initialization.
 `--deployment-directory` optionally selects a compatible bundle of
 artifacts and manifests. MaRLIS uses the same built-in initializer
 and controller TOML for that bundle.
+
+### Select the transfer mode
+
+Set `transfer_mode` under `[marcos]` in the controller TOML. The default,
+`"whole"`, uploads the complete instruction program before acquisition and
+receives ADC data as it arrives. Existing controller TOMLs without the
+setting use Whole upload.
+
+Set `transfer_mode = "tx_streaming"` in a separate controller TOML to opt in
+to TX streaming on the supported GPA-FHDO setup. The included ARM server
+[deployment bundle](../src/control_system/marcos/bundle/) comes from the same
+MaRCoS commit pinned in [requirements-marcos.txt](../requirements-marcos.txt).
+Pass the alternate controller file when opening this checkout.
+
+```powershell
+& '.\Open MaRLIS.cmd' --controller-settings 'config/control_system_marcos_tx.toml'
+```
+
+With a compatible Red Pitaya idle, use **Connect to Red Pitaya** to start the
+server for the selected checkout and transfer mode. Both checkouts use the same
+controller port. Run acquisitions from one checkout at a time.
+
+```bash
+bash ./open-marlis.sh --controller-settings config/control_system_marcos_tx.toml --deployment-directory /path/to/tx-server-bundle
+```
+
+For the Ubuntu Applications menu, pass the same options to
+`bash ./install-marlis.sh` when registering the shortcut. Use **Connect to
+Red Pitaya** on an idle board to start the selected server and transfer mode.
 
 ## Run a workflow
 

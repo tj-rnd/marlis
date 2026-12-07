@@ -14,11 +14,12 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from marcos_client.experiment import Experiment
+from marcos_client.tx_stream import query_tx_stream
 import numpy as np
 
 from control_system.marcos.deployment import (
     DEFAULT_DEPLOYMENT_DIRECTORY, REMOTE_DIRECTORY, REMOTE_SERVER, REPLY_BUFFER_MIB,
-    REQUEST_LIMIT_MIB, load_server_manifest, verify_bundle,
+    REQUEST_LIMIT_MIB, TX_STREAMING_SERVER_FLAG, load_server_manifest, verify_bundle,
 )
 from control_system.marcos.settings import MarcosSettings, load_hardware_settings, make_marcos_config
 from run_settings import resolve_repository_path
@@ -48,12 +49,13 @@ def _available_memory_mib(meminfo: str) -> float:
     raise ValueError("The Red Pitaya did not report available memory in kB.")
 
 
-def _start_server(ssh: str, host: str) -> None:
+def _start_server(ssh: str, host: str, *, tx_streaming: bool = False) -> None:
+    server = f"{REMOTE_SERVER} {TX_STREAMING_SERVER_FLAG}" if tx_streaming else REMOTE_SERVER
     # Keep the detached process from retaining any captured SSH pipes.
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as startup_errors:
         result = subprocess.run(
             [ssh, *_SSH_OPTIONS, "-f", "-n", host,
-             f"nohup {REMOTE_SERVER} > {REMOTE_DIRECTORY}/server.log 2>&1 < /dev/null &"],
+             f"nohup {server} > {REMOTE_DIRECTORY}/server.log 2>&1 < /dev/null &"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=startup_errors,
             timeout=60, creationflags=_NO_WINDOW,
         )
@@ -62,11 +64,16 @@ def _start_server(ssh: str, host: str) -> None:
             raise RuntimeError(startup_errors.read().strip() or "SSH server startup failed.")
 
 
-def _check_startup(settings: MarcosSettings) -> None:
+def _check_startup(settings: MarcosSettings, *, tx_streaming: bool = False) -> None:
     deadline = monotonic() + 15
     while True:
         try:
-            with socket.create_connection((settings.host, settings.port), timeout=1):
+            with socket.create_connection((settings.host, settings.port), timeout=1) as status:
+                if tx_streaming:
+                    capabilities = query_tx_stream(status)
+                    if not capabilities.idle:
+                        raise RuntimeError("MaRCoS TX streaming started with a busy FPGA.")
+                    return
                 break
         except OSError:
             if monotonic() >= deadline:
@@ -87,9 +94,14 @@ def _check_startup(settings: MarcosSettings) -> None:
 def initialize_red_pitaya(settings: MarcosSettings, directory: Path | None = None, *,
                           install_server: bool = False) -> None:
     """Deploy the selected bundle and run the existing startup check on the idle board."""
+    tx_streaming = settings.transfer_mode == "tx_streaming"
+    if tx_streaming and settings.gradient_board != "gpa-fhdo":
+        raise ValueError("MaRCoS TX streaming requires a GPA-FHDO gradient board.")
     bundle = DEFAULT_DEPLOYMENT_DIRECTORY if directory is None else directory
     manifest = load_server_manifest(bundle)
     manifest.require_port(settings.port)
+    if tx_streaming:
+        manifest.require_tx_streaming()
     binary, images = verify_bundle(bundle, manifest)
     ssh, scp = shutil.which("ssh"), shutil.which("scp")
     if ssh is None or scp is None:
@@ -140,9 +152,10 @@ def initialize_red_pitaya(settings: MarcosSettings, directory: Path | None = Non
     remote("if pidof marcos_server >/dev/null; then killall marcos_server; fi")
     sleep(1.5)
     remote(load_fpga)
-    _start_server(ssh, host)
-    _check_startup(settings)
-    print(f"READY: streaming server {manifest.version}, SHA256 {expected_hash}")
+    _start_server(ssh, host, tx_streaming=tx_streaming)
+    _check_startup(settings, tx_streaming=tx_streaming)
+    mode = "TX streaming (TXS1)" if tx_streaming else "Whole upload"
+    print(f"READY: MaRCoS {manifest.version}, {mode}, SHA256 {expected_hash}")
     print(f"Request limit: {REQUEST_LIMIT_MIB} MiB. Reply buffer: {REPLY_BUFFER_MIB} MiB.")
     print(f"Running {REMOTE_SERVER}. The original /root/marcos_server is preserved.")
 

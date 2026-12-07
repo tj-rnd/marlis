@@ -4,14 +4,21 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
 from importlib.metadata import version
+from itertools import pairwise
 from math import isclose, isfinite
 import socket
+from threading import Event
 from time import monotonic
 import warnings
 
 from marcos_client import server_comms
 from marcos_client.experiment import Experiment
+from marcos_client.incremental import IncrementalPlan, IncrementalUnavailable, plan_incremental
+from marcos_client.marcos_config import GradBoard
 from marcos_client.marmachine import MarGradWarning, MarRemovedInstructionWarning
+from marcos_client.tx_stream import (
+    TxStreamError, TxStreamIncomplete, query_tx_stream, run_tx_stream,
+)
 import msgpack
 import numpy as np
 from numpy.typing import NDArray
@@ -21,6 +28,7 @@ from control_system.interface import AdcWindow, RunOutcome, WindowCallback
 from control_system.marcos.deployment import REQUEST_LIMIT_MIB
 from control_system.marcos.preparation import pulseq_events, make_waveforms
 from control_system.marcos.receiver import decimate
+from control_system.marcos.tx_streaming import prepare_startup
 from control_system.marcos.settings import MarcosSettings, make_marcos_config
 from control_system.marcos.stop import confirm_stop, interrupt_stream, register_gradient_zeros
 from control_system.run_control import RunControl, SequenceTiming
@@ -59,9 +67,9 @@ class _UploadTimingSocket(socket.socket):
 @dataclass(frozen=True)
 class PreparedMarcos:
     adapter: "MarcosAdapter"
-    machine_code: bytes
+    machine_code: bytes | None
     cic_factors: tuple[float, float]
-    request_bytes: int
+    request_bytes: int | None
     requested_dwell_s: float
     raw_dwell_s: float
     effective_dwell_s: float
@@ -71,6 +79,45 @@ class PreparedMarcos:
     frequency_hz: float
     timing: SequenceTiming
     decimation_mode: str
+    effective_frequency_hz: float
+    park_words: tuple[int, int, int, int]
+    tx_plan: IncrementalPlan | None = None
+
+
+class _WindowAssembler:
+    """Emit complete ADC windows independently of transport packet boundaries."""
+
+    def __init__(self, raw_samples, expected_windows, adc_mv_per_unit, dwell_s, transform, on_window):
+        self._raw = np.empty(raw_samples, dtype=np.complex128)
+        self._expected_windows = expected_windows
+        self._adc_mv_per_unit = adc_mv_per_unit
+        self._dwell_s = dwell_s
+        self._transform = transform
+        self._on_window = on_window
+        self._filled = 0
+        self.index = 0
+
+    @property
+    def complete(self) -> bool:
+        return self.index == self._expected_windows and self._filled == 0
+
+    def add(self, chunk) -> None:
+        remaining = (self._expected_windows - self.index) * self._raw.size - self._filled
+        if chunk.size > remaining:
+            raise ValueError("MaRCoS returned more RX0 samples than expected.")
+        cursor = 0
+        while cursor < chunk.size:
+            count = min(self._raw.size - self._filled, chunk.size - cursor)
+            self._raw[self._filled:self._filled + count] = (
+                self._adc_mv_per_unit * np.conjugate(chunk[cursor:cursor + count])
+            )
+            cursor += count
+            self._filled += count
+            if self._filled == self._raw.size:
+                useful = self._transform(self._raw, self.index)
+                self._on_window(AdcWindow(self.index, useful, self._dwell_s))
+                self.index += 1
+                self._filled = 0
 
 
 class MarcosAdapter:
@@ -79,6 +126,8 @@ class MarcosAdapter:
             raise ValueError("The MaRCoS adapter requires marcos-client==1.1.0.")
         self._settings, self._system, self._scanner = settings
         self._config = make_marcos_config(self._settings)
+        if self._settings.transfer_mode == "tx_streaming" and self._config.grad_board != GradBoard.GPA_FHDO:
+            raise ValueError("MaRCoS TX streaming requires a GPA-FHDO controller profile.")
 
     @property
     def system(self) -> Opts:
@@ -119,31 +168,52 @@ class MarcosAdapter:
         if name == "spgr" and count * effective_dwell_s > count * dwell_s + 1e-12:
             raise ValueError("Effective ADC exceeds the SPGR flat readout. Choose a compatible dwell.")
         waveforms = make_waveforms(sequence, events, settings, self._scanner, raw_dwell_us)
+        tx_plan = None
+        machine_code = request_bytes = None
         with warnings.catch_warnings():
             warnings.simplefilter("error", MarGradWarning)
             warnings.simplefilter("error", MarRemovedInstructionWarning)
             experiment.add_flodict(waveforms)
-            experiment.compile()
-        # The 1.1.0 public API has no compiled-program export/import operation.
-        machine_code = experiment._machine_code.tobytes()
-        packet = server_comms.construct_packet(
-            {"run_seq": machine_code}, params={"stream_response": True},
-        )
-        request_bytes = len(msgpack.packb(packet))
-        if request_bytes > REQUEST_LIMIT_BYTES:
-            raise ValueError(f"MaRCoS request is {request_bytes} bytes, above the 160 MiB QA cap.")
+            if settings.transfer_mode == "tx_streaming":
+                inputs = experiment.prepare_compiler_inputs()
+                try:
+                    tx_plan = plan_incremental(inputs.channels, inputs.grad_board,
+                                               inputs.initial_bufs, inputs.latencies)
+                except IncrementalUnavailable:
+                    # TXS1 also supports complete preloads for short programs.
+                    pass
+                cic_factors = inputs.rx_cic_factors
+                effective_hz = inputs.lo_frequencies_mhz[0] * 1e6
+            else:
+                experiment.compile()
+                cic_factors = (float(experiment._rx0_cic_factor), float(experiment._rx1_cic_factor))
+                effective_hz = float(experiment._lo_freqs[0] * 1e6)
+
+            if tx_plan is None:
+                if settings.transfer_mode == "tx_streaming":
+                    experiment.compile()
+                # Experiment has no public compiled-program export.
+                machine_code = experiment._machine_code.astype("<u4", copy=False).tobytes()
+                packet = server_comms.construct_packet(
+                    {"run_seq": machine_code}, params={"stream_response": True},
+                )
+                request_bytes = len(msgpack.packb(packet))
+                if request_bytes > REQUEST_LIMIT_BYTES:
+                    raise ValueError(f"MaRCoS request is {request_bytes} bytes, above the 160 MiB QA cap.")
+
         normal_decimation = not events.rf_windows_us or name in (
             "spin_echo_1d", "spds", "spafi", "spds_afi", "rare_echo_train", "dwi_echo_train",
             "dwi_navigator_parity", "spgr",
         )
         return PreparedMarcos(
-            self, machine_code, (float(experiment._rx0_cic_factor), float(experiment._rx1_cic_factor)),
+            self, machine_code, cic_factors,
             request_bytes, dwell_s, raw_dwell_us * 1e-6, effective_dwell_s,
             count, (count + 2 * settings.margin_points) * settings.oversampling,
             events.adc_phase_rad, frequency_hz,
             SequenceTiming(events.duration_us * 1e-6,
                            tuple(start * 1e-6 + count * dwell_s for start in events.adc_starts_us)),
             "Normal" if normal_decimation else settings.decimation_mode,
+            effective_hz, tuple(map(int, experiment.gradb._GRAD_ZERO_WORDS)), tx_plan,
         )
 
     def run(self, prepared: object, on_window: WindowCallback) -> RunOutcome:
@@ -165,6 +235,8 @@ class MarcosAdapter:
             return RunOutcome("failed", "Acquisition stopped before connecting to MaRCoS.")
         settings = self._settings
         endpoint = (settings.host, settings.port)
+        if settings.transfer_mode == "tx_streaming":
+            return self._run_tx_stream(prepared, on_window, control, endpoint)
         try:
             connection = socket.create_connection(endpoint, settings.socket_timeout_s)
         except OSError as error:
@@ -180,7 +252,7 @@ class MarcosAdapter:
                 experiment = self._experiment(stream, prepared.frequency_hz, prepared.requested_dwell_s)
                 if not isclose(experiment.get_rx_ts()[0] * 1e-6, prepared.raw_dwell_s, rel_tol=0, abs_tol=1e-15):
                     return RunOutcome("failed", "MaRCoS receive clock differs from offline preparation.")
-                experiment._machine_code = np.frombuffer(prepared.machine_code, dtype=np.uint32)
+                experiment._machine_code = np.frombuffer(prepared.machine_code, dtype="<u4")
                 experiment._rx0_cic_factor, experiment._rx1_cic_factor = prepared.cic_factors
                 experiment._seq_compiled = True
                 if control is not None:
@@ -215,9 +287,7 @@ class MarcosAdapter:
     def _receive(
         self, experiment: Experiment, prepared: PreparedMarcos, on_window: WindowCallback,
     ) -> RunOutcome:
-        settings = self._settings
-        raw = np.empty(prepared.raw_samples, dtype=np.complex128)
-        index = filled = 0
+        windows = self._window_assembler(prepared, on_window)
         final = None
         messages = iter(experiment.run_streamed())
         while True:
@@ -236,32 +306,101 @@ class MarcosAdapter:
                 continue
             if np.size(message.get("rx1", [])):
                 return RunOutcome("failed", "Unexpected RX1 samples in an RX0 acquisition.")
-            chunk = np.asarray(message.get("rx0", []))
-            remaining = (len(prepared.phases_rad) - index) * raw.size - filled
-            if chunk.size > remaining:
-                return RunOutcome("failed", "MaRCoS returned more RX0 samples than expected.")
-            cursor = 0
-            while cursor < chunk.size:
-                count = min(raw.size - filled, chunk.size - cursor)
-                raw[filled:filled + count] = settings.adc_mv_per_unit * np.conjugate(chunk[cursor:cursor + count])
-                cursor += count
-                filled += count
-                if filled == raw.size:
-                    useful = self._useful_samples(raw, prepared, index)
-                    on_window(AdcWindow(index, useful, prepared.effective_dwell_s))
-                    index += 1
-                    filled = 0
+            try:
+                windows.add(np.asarray(message.get("rx0", [])))
+            except ValueError as error:
+                return RunOutcome("failed", str(error))
         if final is None:
             return RunOutcome("failed", "Missing terminal MaRCoS reply.")
         if final.get("errors"):
             return RunOutcome("failed", f"MaRCoS reported errors: {final['errors']}")
-        if index != len(prepared.phases_rad) or filled:
-            return RunOutcome("failed", f"Received {index} complete MaRCoS ADC window(s) before the final reply.")
-        # marcos-client 1.1.0 records the DDS-quantized carrier in MHz.
-        effective_hz = float(experiment._lo_freqs[0] * 1e6)
+        return self._receive_outcome(windows, prepared.effective_frequency_hz)
+
+    def _window_assembler(self, prepared: PreparedMarcos, on_window: WindowCallback) -> _WindowAssembler:
+        return _WindowAssembler(
+            prepared.raw_samples, len(prepared.phases_rad), self._settings.adc_mv_per_unit,
+            prepared.effective_dwell_s, lambda raw, index: self._useful_samples(raw, prepared, index),
+            on_window,
+        )
+
+    @staticmethod
+    def _receive_outcome(windows: _WindowAssembler, effective_hz: float) -> RunOutcome:
+        if not windows.complete:
+            return RunOutcome("failed", f"Received {windows.index} complete MaRCoS ADC window(s) before the final reply.")
         if not isfinite(effective_hz) or effective_hz <= 0:
             return RunOutcome("failed", "MaRCoS returned an invalid effective receive frequency.")
         return RunOutcome("completed", effective_rx_frequency_hz=effective_hz)
+
+    def _query_tx_stream(self, endpoint: tuple[str, int]):
+        timeout = self._settings.socket_timeout_s
+        with socket.create_connection(endpoint, timeout) as status:
+            return query_tx_stream(status, timeout=min(timeout, 2.0))
+
+    def _run_tx_stream(
+        self, prepared: PreparedMarcos, on_window: WindowCallback, control: RunControl | None,
+        endpoint: tuple[str, int],
+    ) -> RunOutcome:
+        cancel = Event()
+        if control is not None and not control.begin(cancel.set):
+            return RunOutcome("failed", "Acquisition stopped before connecting to MaRCoS.")
+        windows = self._window_assembler(prepared, on_window)
+
+        def receive(_index, samples):
+            if samples.get("rx1_i") or samples.get("rx1_q"):
+                raise ValueError("Unexpected RX1 samples in an RX0 acquisition.")
+            # Preserve the signed 32-bit wire representation accepted by MaRCoS.
+            i = np.asarray(samples.get("rx0_i", ()), dtype=np.int64).astype(np.int32)
+            q = np.asarray(samples.get("rx0_q", ()), dtype=np.int64).astype(np.int32)
+            windows.add((i + 1j * q) * (prepared.cic_factors[0] / (1 << 24)))
+
+        try:
+            caps = self._query_tx_stream(endpoint)
+            if not caps.idle:
+                detail = "MaRCoS TX streaming reported a busy FPGA."
+                if control is not None:
+                    control.stop_error = detail
+                return RunOutcome("failed", detail)
+            if prepared.park_words != caps.park_words:
+                return RunOutcome("failed", "The MaRCoS gradient park profile differs from the TXS1 endpoint.")
+            startup, tail, capacity = prepare_startup(
+                prepared.machine_code, prepared.tx_plan, caps, self._settings.fpga_clock_mhz * 1e6, cancel,
+            )
+            intervals = (0.0, *prepared.timing.adc_end_s, prepared.timing.duration_s)
+            receive_timeout = max(30.0, max(end - start for start, end in pairwise(intervals)) + 10.0)
+            with socket.create_connection(endpoint, self._settings.socket_timeout_s) as connection:
+                result = run_tx_stream(
+                    connection, startup, tail=tail, capacity_words=capacity, capabilities=caps,
+                    park_words=prepared.park_words, expected_pairs=(prepared.raw_samples * len(prepared.phases_rad), 0),
+                    on_rx=receive, cancel=cancel, receive_timeout=receive_timeout,
+                )
+        except TxStreamIncomplete as error:
+            detail = f"MaRCoS TX streaming run {error.run_id} has an unconfirmed outcome: {error}"
+            return self._failed_tx_stream(endpoint, control, detail)
+        except (OSError, EOFError, TxStreamError, ValueError, MarGradWarning, MarRemovedInstructionWarning) as error:
+            return RunOutcome("failed", f"MaRCoS TX streaming failed before Start: {error}")
+        finally:
+            if control is not None:
+                control.end()
+
+        if not result.completed:
+            messages = (*result.status.get("errors", ()), *result.client_errors)
+            reason = "; ".join(messages) or "The terminal reply reported failure."
+            detail = f"MaRCoS TX streaming run {result.ready.run_id} failed: {reason}"
+            return self._failed_tx_stream(endpoint, control, detail)
+        return self._receive_outcome(windows, prepared.effective_frequency_hz)
+
+    def _failed_tx_stream(self, endpoint, control, detail: str) -> RunOutcome:
+        try:
+            idle = self._query_tx_stream(endpoint).idle
+        except (OSError, EOFError, TxStreamError):
+            idle = False
+        if not idle:
+            detail += " MaRCoS did not confirm idle; check the board before running again."
+            if control is not None:
+                control.stop_error = detail
+        elif control is not None and control.requested:
+            control.stop_confirmed = True
+        return RunOutcome("failed", detail)
 
     def _useful_samples(self, raw: NDArray, prepared: PreparedMarcos, index: int) -> NDArray:
         settings = self._settings

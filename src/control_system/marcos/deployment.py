@@ -8,11 +8,13 @@ import re
 
 
 DEFAULT_DEPLOYMENT_DIRECTORY = Path(__file__).resolve().with_name("bundle")
-REMOTE_DIRECTORY = "/root/marcos_streaming"
+REMOTE_DIRECTORY = "/root/marcos_tx_streaming"
 REMOTE_SERVER = f"{REMOTE_DIRECTORY}/marcos_server"
 REQUEST_LIMIT_MIB = 160
 REPLY_BUFFER_MIB = 32
 DEFAULT_SERVER_PORT = 11111
+TX_STREAMING_PROTOCOL = "TXS1"
+TX_STREAMING_SERVER_FLAG = "--experimental-tx-streaming-gpa-fhdo"
 FPGA_SUFFIXES = ("bit", "bit.bin", "dtbo")
 _SHA256 = re.compile(r"[a-f0-9]{64}")
 
@@ -22,6 +24,11 @@ class ServerManifest:
     sha256: str
     version: str
     port: int
+    tx_streaming_protocol: str | None = None
+
+    def require_tx_streaming(self) -> None:
+        if self.tx_streaming_protocol != TX_STREAMING_PROTOCOL:
+            raise ValueError(f"The MaRCoS bundle must declare {TX_STREAMING_PROTOCOL} to enable TX streaming.")
 
     def require_port(self, port: int) -> None:
         if port != self.port:
@@ -53,7 +60,11 @@ def load_server_manifest(directory: Path | None = None) -> ServerManifest:
     if (payload.get("request_limit_mib") != REQUEST_LIMIT_MIB
             or payload.get("reply_buffer_mib") != REPLY_BUFFER_MIB):
         raise ValueError(f"MaRCoS server limits in {path} must be {REQUEST_LIMIT_MIB} MiB in and {REPLY_BUFFER_MIB} MiB out.")
-    return ServerManifest(digest, version, port)
+    protocol = payload.get("tx_streaming_protocol")
+    if protocol is not None and (protocol != TX_STREAMING_PROTOCOL
+                                 or payload.get("tx_streaming_flag") != TX_STREAMING_SERVER_FLAG):
+        raise ValueError(f"Invalid TX streaming capability in {path}.")
+    return ServerManifest(digest, version, port, protocol)
 
 
 def _verify_file(path: Path, expected_digest: str) -> None:

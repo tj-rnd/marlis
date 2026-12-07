@@ -5,16 +5,27 @@ from pathlib import Path
 import re
 from shutil import which
 import sys
-import tomllib
 
-from control_system.marcos.deployment import REMOTE_SERVER, load_server_manifest
-from control_system.marcos.settings import DEFAULT_MARCOS_CONFIG
+from control_system.marcos.deployment import (
+    REMOTE_SERVER, TX_STREAMING_SERVER_FLAG, load_server_manifest,
+)
+from control_system.marcos.settings import load_hardware_settings
 
 
-_STATUS_PROBE = f"""command -v pidof >/dev/null && command -v readlink >/dev/null && command -v sha256sum >/dev/null || exit 1
+def _status_probe(*, tx_streaming: bool) -> str:
+    expected_mode = "tx_streaming" if tx_streaming else "whole"
+    return f"""command -v pidof >/dev/null && command -v readlink >/dev/null && command -v sha256sum >/dev/null && command -v tr >/dev/null && command -v grep >/dev/null || exit 1
 for pid in $(pidof marcos_server); do
     target=$(readlink "/proc/$pid/exe") || exit 1
     if [ "$target" = "{REMOTE_SERVER}" ]; then
+        argv=$(tr '\\000' '\\n' < "/proc/$pid/cmdline") || exit 1
+        actual_mode=whole
+        if printf '%s\\n' "$argv" | grep -Fxq -- '{TX_STREAMING_SERVER_FLAG}'; then
+            actual_mode=tx_streaming
+        fi
+        if [ "$actual_mode" != "{expected_mode}" ]; then
+            continue
+        fi
         result=$(sha256sum "/proc/$pid/exe") || exit 1
         printf 'QA-SERVER %s\\n' "${{result%% *}}"
         exit 0
@@ -22,19 +33,6 @@ for pid in $(pidof marcos_server); do
 done
 printf 'NO-QA-SERVER\\n'
 """
-
-
-def _configured_endpoint(controller_settings: Path | None) -> tuple[str, int]:
-    config = controller_settings or DEFAULT_MARCOS_CONFIG
-    try:
-        with config.open("rb") as source:
-            marcos = tomllib.load(source)["marcos"]
-        host, port = marcos["host"], marcos["port"]
-        if not isinstance(host, str) or not host.strip() or type(port) is not int or not 1 <= port <= 65535:
-            raise ValueError("Set a valid MaRCoS host and port.")
-    except (OSError, KeyError, TypeError, ValueError) as error:
-        raise ValueError(f"Check the MaRCoS host and port in {config}.") from error
-    return host.strip(), port
 
 
 def initialization_command(deployment_directory: Path | None, controller_settings: Path | None) -> list[str]:
@@ -52,15 +50,18 @@ def initialization_command(deployment_directory: Path | None, controller_setting
 def status_command(
     deployment_directory: Path | None, controller_settings: Path | None,
 ) -> tuple[list[str], str]:
-    host, port = _configured_endpoint(controller_settings)
+    settings = load_hardware_settings(controller_settings)
+    tx_streaming = settings.transfer_mode == "tx_streaming"
     manifest = load_server_manifest(deployment_directory)
-    manifest.require_port(port)
+    manifest.require_port(settings.port)
+    if tx_streaming:
+        manifest.require_tx_streaming()
     ssh = which("ssh")
     if ssh is None:
         raise ValueError("OpenSSH is required to check the board status.")
     command = [
         ssh, "-n", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-        "-o", "ConnectTimeout=2", f"root@{host}", _STATUS_PROBE,
+        "-o", "ConnectTimeout=2", f"root@{settings.host}", _status_probe(tx_streaming=tx_streaming),
     ]
     return command, manifest.sha256
 

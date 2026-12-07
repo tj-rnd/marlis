@@ -1,5 +1,7 @@
 
 [marcos]
+# Set to "tx_streaming" for the TXS1 server on the supported GPA-FHDO setup.
+transfer_mode = "whole"
 host = "192.168.1.101"
 port = 11111
 gradient_board = "gpa-fhdo"

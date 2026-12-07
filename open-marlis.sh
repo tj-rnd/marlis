@@ -10,16 +10,21 @@ fi
 if [[ $cache_home != /* ]]; then
     cache_home=$HOME/.cache
 fi
-gui_python=$data_home/qa-acquisition/gui-venv/bin/python
+venv=${MARLIS_TX_STREAMING_VENV:-"$data_home/qa-acquisition/tx-streaming/gui-venv"}
+if [[ $venv != /* ]]; then
+    printf '%s\n' 'MARLIS_TX_STREAMING_VENV must be an absolute path.' >&2
+    exit 1
+fi
+gui_python=$venv/bin/python
 
 if [[ ! -x $gui_python ]]; then
-    printf 'MaRLIS is not installed. Run bash "%s/install-marlis.sh" first.\n' "$repo_root" >&2
+    printf 'MaRLIS TX streaming is not installed. Run bash "%s/install-marlis.sh" first.\n' "$repo_root" >&2
     exit 1
 fi
 
 cd -- "$repo_root"
 export PYTHONPATH=src
-export MPLCONFIGDIR="$cache_home/qa-acquisition/matplotlib"
+export MPLCONFIGDIR="$cache_home/qa-acquisition/tx-streaming/matplotlib"
 unset PYTHONHOME PYTHONPYCACHEPREFIX
 mkdir -p -- "$MPLCONFIGDIR"
 exec "$gui_python" -B -m gui "$@"

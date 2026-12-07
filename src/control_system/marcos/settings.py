@@ -39,6 +39,7 @@ class MarcosSettings:
     adc_mv_per_unit: float
     adc_phase_sign: int
     socket_timeout_s: float
+    transfer_mode: str = "whole"
 
     def __post_init__(self) -> None:
         if not isinstance(self.host, str) or not self.host.strip():
@@ -46,6 +47,8 @@ class MarcosSettings:
         object.__setattr__(self, "host", self.host.strip())
         if self.gradient_board not in ("gpa-fhdo", "ocra1"):
             raise ValueError("gradient_board must be gpa-fhdo or ocra1.")
+        if not isinstance(self.transfer_mode, str) or self.transfer_mode not in ("whole", "tx_streaming"):
+            raise ValueError('marcos.transfer_mode must be "whole" or "tx_streaming".')
         for name, minimum in (
             ("port", 1), ("oversampling", 1), ("fir_factor", 1),
             ("margin_points", 0), ("cic_delay_points", 0),

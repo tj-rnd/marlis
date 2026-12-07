@@ -3,6 +3,7 @@
 import argparse
 import sys
 
+from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from run_settings import load_run_settings, resolve_repository_path
@@ -22,7 +23,8 @@ def main() -> int:
                         help="Receiver sign for Find Larmor, SPDS and spgr (default: -1 for MaRCoS streaming).")
     args = parser.parse_args()
     application = QApplication(sys.argv[:1])
-    application.setApplicationName("MaRLIS")
+    application_name = "MaRLIS TX streaming"
+    application.setApplicationName(application_name)
     try:
         settings = load_run_settings(args.config)
         if settings.controller != "marcos":
@@ -30,8 +32,10 @@ def main() -> int:
     except (OSError, ValueError) as error:
         QMessageBox.critical(None, "MaRLIS", str(error))
         return 1
+    preferences = QSettings(QSettings.Format.NativeFormat, QSettings.Scope.UserScope, "QA", application_name)
     window = MainWindow(settings, controller_settings=args.controller_settings, spectrum_sign=args.spectrum_to_rf_sign,
-                        deployment_directory=args.deployment_directory)
+                        deployment_directory=args.deployment_directory, preferences=preferences)
+    window.setWindowTitle(application_name)
     window.show()
     return application.exec()
 

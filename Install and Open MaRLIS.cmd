@@ -2,7 +2,8 @@
 setlocal EnableExtensions DisableDelayedExpansion
 
 if not defined LOCALAPPDATA goto :noLocalAppData
-set "marlisEnv=%LOCALAPPDATA%\QA\gui-venv"
+set "marlisEnv=%LOCALAPPDATA%\QA\tx-streaming\gui-venv"
+if defined MARLIS_TX_STREAMING_VENV for %%I in ("%MARLIS_TX_STREAMING_VENV%") do set "marlisEnv=%%~fI"
 set "marlisPython=%marlisEnv%\Scripts\python.exe"
 
 pushd "%~dp0."
@@ -23,13 +24,13 @@ if not exist "%marlisPython%" (
     if errorlevel 1 goto :failed
 )
 
-echo Installing the MaRLIS requirements...
+echo Installing the MaRLIS TX streaming requirements...
 "%marlisPython%" -I -B -m pip --disable-pip-version-check install --no-cache-dir -r "requirements-gui.txt"
 if errorlevel 1 goto :failed
 "%marlisPython%" -I -B "src\gui\setup_config.py"
 if errorlevel 1 goto :failed
 set "PYTHONPATH=%CD%\src"
-set "MPLCONFIGDIR=%LOCALAPPDATA%\QA\matplotlib"
+set "MPLCONFIGDIR=%LOCALAPPDATA%\QA\tx-streaming\matplotlib"
 rem Read installed dependency caches. Keep -B to prevent writes in OneDrive.
 set "PYTHONPYCACHEPREFIX="
 "%marlisPython%" -B -m gui %*
