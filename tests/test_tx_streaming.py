@@ -38,9 +38,9 @@ class TxStreamingTests(TestCase):
         hardware, self.system, self.scanner = load_settings(
             EXAMPLES / "control_system_marcos.toml", scanner_path=EXAMPLES / "scanner.toml",
         )
-        self.assertEqual(hardware.transfer_mode, "whole")
-        self.whole_settings = replace(hardware, host="127.0.0.1")
-        self.stream_settings = replace(self.whole_settings, transfer_mode="tx_streaming")
+        self.assertEqual(hardware.transfer_mode, "tx_streaming")
+        self.stream_settings = replace(hardware, host="127.0.0.1")
+        self.whole_settings = replace(self.stream_settings, transfer_mode="whole")
         self.controller = marcos.MarcosAdapter((self.stream_settings, self.system, self.scanner))
         self.sequence = build_noise(
             system=self.system, n_readout=16, n_scans=2, dwell=49.5e-6, freq_offset=123.25,
@@ -118,7 +118,7 @@ class TxStreamingTests(TestCase):
             np.testing.assert_allclose(window.samples, expected, rtol=1e-13, atol=1e-12)
             self.assertEqual(window.dwell_s, legacy_prepared.effective_dwell_s)
 
-    def test_whole_remains_default_and_uses_legacy_receive(self):
+    def test_whole_uses_legacy_receive(self):
         controller = marcos.MarcosAdapter((self.whole_settings, self.system, self.scanner))
         prepared = controller.prepare(self.sequence)
         self.connect.assert_not_called()

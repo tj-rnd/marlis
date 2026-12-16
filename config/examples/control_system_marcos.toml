@@ -1,7 +1,7 @@
 
 [marcos]
-# Set to "tx_streaming" for the TXS2 server on the supported GPA-FHDO setup.
-transfer_mode = "whole"
+# TXS2 is the default for GPA-FHDO. Use "whole" for whole upload or OCRA1.
+transfer_mode = "tx_streaming"
 host = "192.168.1.101"
 port = 11111
 gradient_board = "gpa-fhdo"

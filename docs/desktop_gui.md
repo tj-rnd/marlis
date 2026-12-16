@@ -127,16 +127,18 @@ and controller TOML for that bundle.
 
 ### Select the transfer mode
 
-Set `transfer_mode` under `[marcos]` in the controller TOML. The default,
-`"whole"`, uploads the complete instruction program before acquisition and
-receives ADC data as it arrives. Existing controller TOMLs without the
-setting use Whole upload.
+The installer creates a controller TOML with `transfer_mode = "tx_streaming"`
+for the supported GPA-FHDO setup. It preserves any existing controller TOML.
+To enable TX streaming in an existing GPA-FHDO controller TOML, set
+`transfer_mode = "tx_streaming"` under `[marcos]`.
 
-Set `transfer_mode = "tx_streaming"` in a separate controller TOML to opt in
-to TX streaming on the supported GPA-FHDO setup. The included ARM server
-[deployment bundle](../src/control_system/marcos/bundle/) comes from the same
-MaRCoS commit pinned in [requirements-marcos.txt](../requirements-marcos.txt).
-Pass the alternate controller file when opening this checkout.
+`transfer_mode = "whole"` uploads the complete instruction program before
+acquisition. Select this mode for OCRA1 (`gradient_board = "ocra1"`).
+Existing controller TOMLs without the setting use Whole upload.
+The [server manifest](../src/control_system/marcos/bundle/server/manifest.json)
+and [client requirements](../requirements-marcos.txt) record the source
+revisions for the server and client. To use a separate controller TOML,
+pass it to the launcher.
 
 ```powershell
 & '.\Open MaRLIS.cmd' --controller-settings 'config/control_system_marcos_tx.toml'
