@@ -19,6 +19,7 @@ from scanner.system_settings import ScannerSettings, load_scanner_settings
 
 from .acquisition_parameters import show_acquisition_parameters
 from .history_replay import load_history, save_history_map
+from .mrd_notices import mrd_notice
 from .profile_view import format_calibration_review, show_scanner_parameters
 from .profile_writeback import save_calibration
 from .relaxometry_voxel import AdcVoxelSeries, RelaxometryVoxelDialog, VoxelFitSeries
@@ -461,7 +462,7 @@ class _HistoryViewer(QDialog, ResultPlots):
         self.reload_button.setEnabled(True)
         if loaded == self.path:
             if error:
-                self.status.setText(f"Could not read MRD: {error}")
+                self.status.setText(f"Could not read MRD: {mrd_notice(error, loaded)}")
                 if self._threshold_original is not None:
                     with QSignalBlocker(self.version_picker):
                         self.version_picker.setCurrentIndex(self._threshold_original.map_version)
@@ -545,7 +546,7 @@ class _HistoryViewer(QDialog, ResultPlots):
 
     def _finish_recalculation(self, value, result, error):
         if error:
-            self.threshold_status.setText(f"Could not recalculate map: {error}")
+            self.threshold_status.setText(f"Could not recalculate map: {mrd_notice(error, self.path)}")
         else:
             self._threshold_preview = value
             self._display(result)
@@ -567,7 +568,7 @@ class _HistoryViewer(QDialog, ResultPlots):
         self.reload_button.setEnabled(self._loading is None)
         if path == self.path:
             if error:
-                self.threshold_status.setText(f"Could not save map version: {error}")
+                self.threshold_status.setText(f"Could not save map version: {mrd_notice(error, path)}")
             else:
                 self._map_saved_notice = path
                 self._refresh_pending = False
@@ -669,7 +670,7 @@ class _HistoryViewer(QDialog, ResultPlots):
             self._show_snraware()
         self.navigation.show_selected()
         if not self._charts:
-            self.detail.setText(result.detail or "No complete preview is available yet.")
+            self.detail.setText(mrd_notice(result.detail, self.path) or "No complete preview is available yet.")
         self.parameters_button.setVisible(result.acquisition_parameters is not None)
         self.baseline_button.setVisible(bool(result.scanner_profile))
         if result.status == "completed" and result.calibration_options:
@@ -692,7 +693,7 @@ class _HistoryViewer(QDialog, ResultPlots):
             self._render_curves(view.curves)
         self._configure_voxel_inspector()
         detail = "\n".join(text for text in (view.detail, self._result.detail if self._result else "") if text)
-        self.detail.setText(detail)
+        self.detail.setText(mrd_notice(detail, self.path))
 
     def _selected_inspectable_map(self):
         result = self._result

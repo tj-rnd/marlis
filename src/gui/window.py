@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from control_system.registry import create_controller
-from control_system.run_control import RunControl
+from control_system.run_control import STOPPED_BY_USER, RunControl
 from mrd_io import read_mrd_header
 from mrd_io.session import WorkflowInputs, record_mrd_session, workflow_inputs as read_workflow_inputs
 from run_settings import RunSettings, repository_path_text, resolve_repository_path
@@ -31,6 +31,7 @@ from snraware.resources import DEFAULT_RESOURCE_LABEL, available_snraware_resour
 from .catalog import EXTERNAL_FILE, EXTERNAL_FOLDER, PRESET_WORKFLOWS, SAVED_PRESET_WORKFLOWS, WORKFLOWS
 from .external_dialogs import PulseqFolderReview, choose_pulseq_path, existing_pulseq_file
 from .history import AcquisitionHistory, serialize_calibration
+from .mrd_notices import mrd_notice
 from .preset_legacy import external_pulseq_identity, recover_legacy_inputs
 from .preset_panel import SavedPresets, prepare_preset, restore_raw_echo_duration
 from .presets import PRESETS_DIRECTORY, Preset, delete_preset, save_preset
@@ -146,7 +147,12 @@ class RunWorker(QThread):
                 if proposals and not self.control.requested:
                     session.save_calibration_proposals(proposals)
         except (ImportError, OSError, RuntimeError, ValueError, TypeError, ArithmeticError) as error:
-            self.failed.emit(str(error) or type(error).__name__)
+            message = str(error) or type(error).__name__
+            if isinstance(error, OSError):
+                for filename in (error.filename, error.filename2):
+                    if isinstance(filename, str) and Path(filename).suffix.casefold() == ".mrd":
+                        message = mrd_notice(message, Path(filename))
+            self.failed.emit(message)
         else:
             self.completed.emit(CompletedRun(result, profile, snapshot, scanner))
 
@@ -154,7 +160,8 @@ class RunWorker(QThread):
 class MainWindow(QMainWindow, ResultPlots):
     def __init__(self, settings: RunSettings, profile: Path = DEFAULT_SCANNER_PROFILE, controller_settings=None,
                  spectrum_sign=None, *, deployment_directory: Path | None = None,
-                 preferences: QSettings | None = None, presets_directory: Path = PRESETS_DIRECTORY):
+                 preferences: QSettings | None = None, presets_directory: Path = PRESETS_DIRECTORY,
+                 acquisition_control: bool = True):
         super().__init__()
         self.settings = settings
         self.profile = resolve_repository_path(profile)
@@ -162,6 +169,7 @@ class MainWindow(QMainWindow, ResultPlots):
         self.spectrum_sign = spectrum_sign
         self.deployment_directory = deployment_directory
         self._presets_directory = presets_directory
+        self._acquisition_control = acquisition_control
         self._initializer_output = ""
         self._expected_board_digest = None
         self._board_ready = False
@@ -508,7 +516,12 @@ class MainWindow(QMainWindow, ResultPlots):
         self.result_navigation.mode.currentIndexChanged.connect(self._refresh_calibration)
         self.save_button.clicked.connect(self._save)
         self._choose_family(0)
-        self._status_start.start(0)
+        if self._acquisition_control:
+            self._status_start.start(0)
+        else:
+            self.connect_board.setEnabled(False)
+            self.board_status.setText("Acquisition disabled in this window.")
+            self.board_status.setWordWrap(True)
 
     @property
     def workflow(self):
@@ -650,7 +663,8 @@ class MainWindow(QMainWindow, ResultPlots):
                     raise ValueError("The selected Pulseq file does not match the SHA-256 recorded in the MRD.")
                 parameters["seq_file"] = str(source)
         except (OSError, EOFError, RuntimeError, ValueError, TypeError, OverflowError, StructError) as error:
-            QMessageBox.warning(self, "Import from MRD", str(error) or type(error).__name__)
+            message = mrd_notice(str(error) or type(error).__name__, path)
+            QMessageBox.warning(self, "Import from MRD", message)
             return
 
         self._load_custom_inputs(workflow, parameters, from_mrd=True)
@@ -1015,7 +1029,8 @@ class MainWindow(QMainWindow, ResultPlots):
 
     def _board_is_ready(self):
         return (
-            self._board_ready
+            self._acquisition_control
+            and self._board_ready
             and self._initializer.state() == QProcess.ProcessState.NotRunning
         )
 
@@ -1106,6 +1121,8 @@ class MainWindow(QMainWindow, ResultPlots):
             self._refresh_queue()
 
     def _check_board_status(self):
+        if not self._acquisition_control:
+            return
         try:
             (program, *arguments), digest = status_command(self.deployment_directory, self.controller_settings)
         except (OSError, ValueError) as error:
@@ -1118,7 +1135,8 @@ class MainWindow(QMainWindow, ResultPlots):
             self._status_timeout.start(4000)
 
     def _connect_red_pitaya(self):
-        if self._worker is not None or self._initializer.state() != QProcess.ProcessState.NotRunning:
+        if (not self._acquisition_control or self._worker is not None
+                or self._initializer.state() != QProcess.ProcessState.NotRunning):
             return
         self._status_start.stop()
         try:
@@ -1174,7 +1192,7 @@ class MainWindow(QMainWindow, ResultPlots):
         self._board_ready = ready
         self.board_status.setText(message)
         self.board_status.setToolTip(f"<pre>{escape(self._initializer_output.strip())}</pre>" if self._initializer_output else "")
-        self.connect_board.setEnabled(True)
+        self.connect_board.setEnabled(self._acquisition_control)
         self._refresh_queue()
 
     def _preview_sequence(self):
@@ -1257,6 +1275,8 @@ class MainWindow(QMainWindow, ResultPlots):
         self._advance_queue()
 
     def _start_job(self, job):
+        if not self._acquisition_control:
+            return
         self._active_job = job
         self._active_success = False
         self._active_failure = ""
@@ -1445,6 +1465,12 @@ class MainWindow(QMainWindow, ResultPlots):
 
     @Slot(str)
     def _fail(self, message):
+        message = mrd_notice(message, self._active_mrd)
+        for partial in (f"{STOPPED_BY_USER} Partial MRD: ", f"{STOPPED_BY_USER} Partial MRD at "):
+            if message.startswith(partial):
+                filename = message.removeprefix(partial)
+                message = f"{STOPPED_BY_USER} · Partial MRD saved to {filename}"
+                break
         self._active_failure = message
         self._set_progress(max(0, self.progress_bar.value()))
         stopped = self._worker is not None and self._worker.control.requested
@@ -1475,14 +1501,17 @@ class MainWindow(QMainWindow, ResultPlots):
         elif worker.control.stop_confirmed:
             self.board_status.setText("MaRCoS idle. Ready to run.")
             self.board_status.setToolTip("")
-        self.connect_board.setEnabled(True)
+        self.connect_board.setEnabled(self._acquisition_control)
         self.history.set_running(None)
         interrupted = not self._active_success or worker.control.requested
         stream, self._active_snraware_stream = self._active_snraware_stream, None
         if stream is not None:
             stream.finish(not interrupted)
         if interrupted:
-            stopped = worker.control.requested and worker.control.stop_error is None
+            stopped = worker.control.requested and worker.control.stop_error is None and self._active_failure.startswith((
+                STOPPED_BY_USER, "MaRCoS stop confirmed.", "Acquisition stopped before ",
+                "The acquisition finished before it could be stopped.",
+            ))
             status = "Stopped" if stopped else "Failed"
             detail = self._active_failure or (
                 "The acquisition finished before it could be stopped."
@@ -1524,6 +1553,7 @@ class MainWindow(QMainWindow, ResultPlots):
 
     @Slot(object, str)
     def _update_snraware_status(self, path, message):
+        message = mrd_notice(message, path)
         self.history.set_snraware_status(path, message)
         if self._displayed_mrd == path:
             self.snraware_status.setText(message)

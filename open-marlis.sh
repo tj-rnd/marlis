@@ -18,7 +18,7 @@ fi
 gui_python=$venv/bin/python
 
 if [[ ! -x $gui_python ]]; then
-    printf 'MaRLIS TX streaming is not installed. Run bash "%s/install-marlis.sh" first.\n' "$repo_root" >&2
+    printf 'MaRLIS is not installed. Run bash "%s/install-marlis.sh" first.\n' "$repo_root" >&2
     exit 1
 fi
 

@@ -1,14 +1,59 @@
 """Launch the desktop acquisition interface."""
 
 import argparse
+from pathlib import Path
 import sys
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, QTimer, Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from run_settings import load_run_settings, resolve_repository_path
 
-from .window import MainWindow
+from .startup import StartupGuard, LoadingWindow, SequenceImports
+
+
+def _open_desktop(
+    application: QApplication, args: argparse.Namespace, startup: StartupGuard, *, acquisition_control: bool,
+) -> int:
+    loading = LoadingWindow()
+    startup.window = loading
+    loading.show()
+    imports = SequenceImports()
+    window = None
+
+    def finish_startup() -> None:
+        nonlocal window
+        try:
+            if imports.error is not None:
+                raise imports.error
+            settings = load_run_settings(args.config)
+            if settings.controller != "marcos":
+                raise ValueError("Set run.controller to marcos in the run configuration to use the desktop GUI.")
+
+            from .window import MainWindow
+
+            application_name = application.applicationName()
+            preferences = QSettings(QSettings.Format.NativeFormat, QSettings.Scope.UserScope, "QA", application_name)
+            window = MainWindow(settings, controller_settings=args.controller_settings, spectrum_sign=args.spectrum_to_rf_sign,
+                                deployment_directory=args.deployment_directory, preferences=preferences,
+                                acquisition_control=acquisition_control)
+        except Exception as error:
+            QMessageBox.critical(loading, application.applicationDisplayName(), str(error))
+            application.exit(1)
+            return
+
+        window.setWindowTitle(application.applicationDisplayName())
+        window.show()
+        loading.hide()
+        startup.close()
+
+    imports.finished.connect(finish_startup, Qt.ConnectionType.QueuedConnection)
+    QTimer.singleShot(0, imports.start)
+    try:
+        return application.exec()
+    finally:
+        imports.wait()
 
 
 def main() -> int:
@@ -22,22 +67,33 @@ def main() -> int:
     parser.add_argument("--spectrum-to-rf-sign", type=int, choices=(-1, 1), default=-1,
                         help="Receiver sign for Find Larmor, SPDS and spgr (default: -1 for MaRCoS streaming).")
     args = parser.parse_args()
+    if sys.platform == "win32":
+        from ctypes import c_long, c_wchar_p, windll
+
+        set_app_id = windll.shell32.SetCurrentProcessExplicitAppUserModelID
+        set_app_id.argtypes = (c_wchar_p,)
+        set_app_id.restype = c_long
+        set_app_id("MaRLIS.Desktop.TXStreaming")
+
     application = QApplication(sys.argv[:1])
-    application_name = "MaRLIS TX streaming"
-    application.setApplicationName(application_name)
+    application.setApplicationName("MaRLIS TX streaming")
+    application.setApplicationDisplayName("MaRLIS")
+    application.setWindowIcon(QIcon(str(Path(__file__).with_name("marlis.ico"))))
     try:
-        settings = load_run_settings(args.config)
-        if settings.controller != "marcos":
-            raise ValueError("Set run.controller to marcos in the run configuration to use the desktop GUI.")
-    except (OSError, ValueError) as error:
-        QMessageBox.critical(None, "MaRLIS", str(error))
+        startup = StartupGuard(Path(__file__).resolve().parents[2])
+    except OSError as error:
+        QMessageBox.critical(None, application.applicationDisplayName(), str(error))
         return 1
-    preferences = QSettings(QSettings.Format.NativeFormat, QSettings.Scope.UserScope, "QA", application_name)
-    window = MainWindow(settings, controller_settings=args.controller_settings, spectrum_sign=args.spectrum_to_rf_sign,
-                        deployment_directory=args.deployment_directory, preferences=preferences)
-    window.setWindowTitle(application_name)
-    window.show()
-    return application.exec()
+    try:
+        if not startup.claim():
+            return 0
+        with startup.acquisition_control() as acquisition_control:
+            return _open_desktop(application, args, startup, acquisition_control=acquisition_control)
+    except OSError as error:
+        QMessageBox.critical(None, application.applicationDisplayName(), str(error))
+        return 1
+    finally:
+        startup.close()
 
 
 if __name__ == "__main__":

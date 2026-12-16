@@ -1,4 +1,4 @@
-"""Prepare and run supported Pulseq programs with marcos-client 1.1.0."""
+"""Prepare and run supported Pulseq programs with the MaRCoS client."""
 
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from importlib.metadata import version
 from itertools import pairwise
 from math import isclose, isfinite
+import re
 import socket
 from threading import Event
 from time import monotonic
@@ -17,7 +18,7 @@ from marcos_client.incremental import IncrementalPlan, IncrementalUnavailable, p
 from marcos_client.marcos_config import GradBoard
 from marcos_client.marmachine import MarGradWarning, MarRemovedInstructionWarning
 from marcos_client.tx_stream import (
-    TxStreamError, TxStreamIncomplete, query_tx_stream, run_tx_stream,
+    TxStreamCancelled, TxStreamError, TxStreamIncomplete, query_tx_stream, run_tx_stream,
 )
 import msgpack
 import numpy as np
@@ -31,7 +32,7 @@ from control_system.marcos.receiver import decimate
 from control_system.marcos.tx_streaming import prepare_startup
 from control_system.marcos.settings import MarcosSettings, make_marcos_config
 from control_system.marcos.stop import confirm_stop, interrupt_stream, register_gradient_zeros
-from control_system.run_control import RunControl, SequenceTiming
+from control_system.run_control import STOPPED_BY_USER, RunControl, SequenceTiming
 from scanner.system_settings import ScannerSettings
 from sequences.external.pulseq_file import ExternalPulseqSequence
 
@@ -50,7 +51,7 @@ class _UploadTimingSocket(socket.socket):
     """Time the program write while the original socket owns the connection."""
 
     def __init__(self, connection: socket.socket, report: Callable[[float], None]):
-        # marcos-client 1.1.0 requires a socket instance for streaming.
+        # The MaRCoS client requires a socket instance for streaming.
         super().__init__()
         self._connection = connection
         self._report = report
@@ -122,8 +123,8 @@ class _WindowAssembler:
 
 class MarcosAdapter:
     def __init__(self, settings: tuple[MarcosSettings, Opts, ScannerSettings]):
-        if version("marcos-client") != "1.1.0":
-            raise ValueError("The MaRCoS adapter requires marcos-client==1.1.0.")
+        if version("marcos-client") not in ("1.1.0", "1.2.0"):
+            raise ValueError("The MaRCoS adapter requires marcos-client 1.1.0 or 1.2.0.")
         self._settings, self._system, self._scanner = settings
         self._config = make_marcos_config(self._settings)
         if self._settings.transfer_mode == "tx_streaming" and self._config.grad_board != GradBoard.GPA_FHDO:
@@ -374,6 +375,8 @@ class MarcosAdapter:
                     park_words=prepared.park_words, expected_pairs=(prepared.raw_samples * len(prepared.phases_rad), 0),
                     on_rx=receive, cancel=cancel, receive_timeout=receive_timeout,
                 )
+        except TxStreamCancelled:
+            return RunOutcome("failed", "Acquisition stopped before Start.")
         except TxStreamIncomplete as error:
             detail = f"MaRCoS TX streaming run {error.run_id} has an unconfirmed outcome: {error}"
             return self._failed_tx_stream(endpoint, control, detail)
@@ -385,12 +388,23 @@ class MarcosAdapter:
 
         if not result.completed:
             messages = (*result.status.get("errors", ()), *result.client_errors)
+            if cancel.is_set():
+                messages += tuple(result.status.get("warnings", ()))
+            # The server may also report instructions left uncopied after an early stop.
+            cancelled_by_user = (
+                cancel.is_set()
+                and not result.client_errors and not result.status.get("warnings")
+                and messages[:1] == ("TX streaming Cancel received",)
+                and (len(messages) == 1 or (
+                    len(messages) == 2 and re.fullmatch(r"didn't copy [0-9]+ bytes before FSM halted", messages[1])
+                ))
+            )
             reason = "; ".join(messages) or "The terminal reply reported failure."
             detail = f"MaRCoS TX streaming run {result.ready.run_id} failed: {reason}"
-            return self._failed_tx_stream(endpoint, control, detail)
+            return self._failed_tx_stream(endpoint, control, detail, cancelled_by_user=cancelled_by_user)
         return self._receive_outcome(windows, prepared.effective_frequency_hz)
 
-    def _failed_tx_stream(self, endpoint, control, detail: str) -> RunOutcome:
+    def _failed_tx_stream(self, endpoint, control, detail: str, *, cancelled_by_user: bool = False) -> RunOutcome:
         try:
             idle = self._query_tx_stream(endpoint).idle
         except (OSError, EOFError, TxStreamError):
@@ -401,6 +415,8 @@ class MarcosAdapter:
                 control.stop_error = detail
         elif control is not None and control.requested:
             control.stop_confirmed = True
+            if cancelled_by_user:
+                detail = STOPPED_BY_USER
         return RunOutcome("failed", detail)
 
     def _useful_samples(self, raw: NDArray, prepared: PreparedMarcos, index: int) -> NDArray:

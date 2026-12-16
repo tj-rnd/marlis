@@ -187,6 +187,70 @@ class TxStreamingTests(TestCase):
         self.assertTrue(control.requested)
         self.run_stream.assert_called_once()
 
+    def test_confirmed_cancel_is_reported_as_user_stop(self):
+        prepared = self.controller.prepare(self.sequence)
+        control = RunControl()
+        windows = []
+
+        def exchange(_connection, startup, *, on_rx, **_kwargs):
+            count = prepared.raw_samples + 5
+            on_rx(0, {"rx0_i": [31] * count, "rx0_q": [-11] * count})
+            control.request()
+            return replace(self._reply(startup, chunks=1, pairs=(count, 0)), status={"errors": [
+                "TX streaming Cancel received", "didn't copy 128336880 bytes before FSM halted",
+            ]})
+
+        self.run_stream.side_effect = exchange
+        result = self.controller.run_controlled(prepared, windows.append, control)
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.detail, "Acquisition stopped by user")
+        self.assertEqual([window.index for window in windows], [0])
+        self.assertTrue(control.stop_confirmed)
+        self.assertIsNone(control.stop_error)
+
+    def test_stop_request_keeps_other_diagnostics_or_unconfirmed_idle(self):
+        failures = (
+            ({"errors": ["TX streaming did not reach idle for gradient park"]}, (), True,
+             "TX streaming did not reach idle for gradient park"),
+            ({}, ("TX streaming instruction producer failed",), True,
+             "TX streaming instruction producer failed"),
+            ({"warnings": ["output buffers were full during sequence"]}, (), True,
+             "output buffers were full during sequence"),
+            ({}, (), False, "MaRCoS did not confirm idle"),
+        )
+        for status, client_errors, idle, diagnostic in failures:
+            with self.subTest(diagnostic=diagnostic):
+                prepared = self.controller.prepare(self.sequence)
+                control = RunControl()
+                capabilities = self.query.return_value
+                self.query.side_effect = [capabilities, replace(capabilities, idle=idle)]
+                self.connect.side_effect = [self.status_socket, self.run_socket, self.recheck_socket]
+
+                def exchange(_connection, startup, **_kwargs):
+                    control.request()
+                    errors = ["TX streaming Cancel received", *status.get("errors", ())]
+                    return replace(self._reply(startup, chunks=0, pairs=(0, 0)),
+                                   status={**status, "errors": errors}, client_errors=client_errors)
+
+                self.run_stream.side_effect = exchange
+                result = self.controller.run_controlled(prepared, lambda _: None, control)
+                self.assertIn(diagnostic, result.detail)
+                self.assertNotEqual(result.detail, "Acquisition stopped by user")
+                self.assertEqual(control.stop_confirmed, idle)
+
+    def test_cancel_terminal_requires_a_local_stop_request(self):
+        prepared = self.controller.prepare(self.sequence)
+        control = RunControl()
+
+        def exchange(_connection, startup, **_kwargs):
+            return replace(self._reply(startup, chunks=0, pairs=(0, 0)),
+                           status={"errors": ["TX streaming Cancel received"]})
+
+        self.run_stream.side_effect = exchange
+        result = self.controller.run_controlled(prepared, lambda _: None, control)
+        self.assertIn("TX streaming Cancel received", result.detail)
+        self.assertFalse(control.stop_confirmed)
+
     def test_startup_keeps_the_rest_of_the_compiler_lazy(self):
         chunks = (
             pack("<2I", 0x02FFFFFF, 0),

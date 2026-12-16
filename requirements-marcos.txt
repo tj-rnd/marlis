@@ -1,6 +1,6 @@
 -r requirements.txt
 
-# MaRCoS preparation, streaming and receiver processing.
-marcos-client @ git+https://github.com/marcos-mri/marcos.git@9fe64d1a2587833ee44e432c77ae4378fe76d530#subdirectory=client
+# MaRCoS TXS2 client 1.2.0, pinned to its upstream commit.
+marcos-client @ git+https://github.com/marcos-mri/marcos.git@f8dab93a999e03e8b5dbbf50f0bd986dc2db6ccd#subdirectory=client
 marga-pulseq==0.2.2
 msgpack==1.2.4

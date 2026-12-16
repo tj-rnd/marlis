@@ -3,7 +3,7 @@ set -eu
 
 if [[ ${1:-} == --help ]]; then
     printf '%s\n' 'Usage: bash ./install-marlis.sh [GUI options]' \
-        'Install MaRLIS TX streaming and register its menu entry for the current user.' \
+        'Install MaRLIS and register its menu entry for the current user.' \
         'GUI options are saved in the menu entry.'
     exit 0
 fi
@@ -71,7 +71,7 @@ with TemporaryDirectory(prefix=".qa-acquisition-", dir=entry.parent) as temp:
     staged.write_text(
         "[Desktop Entry]\n"
         "Type=Application\n"
-        "Name=MaRLIS TX streaming\n"
+        "Name=MaRLIS\n"
         f"Exec=/usr/bin/env {arguments}\n"
         "Terminal=false\n",
         encoding="utf-8",
@@ -79,4 +79,4 @@ with TemporaryDirectory(prefix=".qa-acquisition-", dir=entry.parent) as temp:
     staged.replace(entry)
 PY
 
-printf '%s\n' 'Installed. Open MaRLIS TX streaming from the Applications menu.'
+printf '%s\n' 'Installed. Open MaRLIS from the Applications menu.'

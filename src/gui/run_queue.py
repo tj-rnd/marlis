@@ -113,7 +113,7 @@ class QueuePanel(QWidget):
                 item.setToolTip(0, failure.detail)
                 item.setToolTip(1, failure.detail)
                 if path is not None:
-                    item.setToolTip(2, str(path))
+                    item.setToolTip(2, path.name)
                     item.setData(2, _MRD_ROLE, str(path))
                 self.items.addTopLevelItem(item)
         if hold == "calibration":

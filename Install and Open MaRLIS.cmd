@@ -24,7 +24,7 @@ if not exist "%marlisPython%" (
     if errorlevel 1 goto :failed
 )
 
-echo Installing the MaRLIS TX streaming requirements...
+echo Installing the MaRLIS requirements...
 "%marlisPython%" -I -B -m pip --disable-pip-version-check install --no-cache-dir -r "requirements-gui.txt"
 if errorlevel 1 goto :failed
 "%marlisPython%" -I -B "src\gui\setup_config.py"

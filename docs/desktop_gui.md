@@ -8,8 +8,8 @@ once, then start MaRLIS with its own opener. The TX streaming branch installs
 its commit-pinned MaRCoS client with Git into a separate per-user environment.
 Keep scanner profiles, controller settings and run configuration local to each
 checkout. Copy any existing settings you need into the new checkout before
-changing them. The **MaRLIS TX streaming** window also keeps its own desktop
-preferences (such as the last output folder and workflow parameters).
+changing them. Each checkout keeps its own desktop preferences, including the
+last output folder and workflow parameters.
 
 Set `MARLIS_TX_STREAMING_VENV` to an absolute path to use a different local
 environment. Use the same setting during installation and when opening this
@@ -38,16 +38,16 @@ bash ./install-marlis.sh
 
 The installer creates a per-user environment under
 `${XDG_DATA_HOME:-$HOME/.local/share}/qa-acquisition/tx-streaming/gui-venv`
-and registers **MaRLIS TX streaming** in the Applications menu. Choose
-**MaRLIS** to open the existing main checkout. To update the TX streaming
-shortcut, run the installer again from this checkout with the GUI options
-you want it to keep.
+and registers **MaRLIS** in the Applications menu. If both checkouts are
+installed, use the launcher in the corresponding checkout to choose which
+one to open. To update the menu entry for this checkout, run its installer
+again with the GUI options you want it to keep.
 
 ### Test without a scanner
 
 1. Use a fresh checkout and run the installer while the scanner is unavailable.
 2. Run `bash ./open-marlis.sh --help` in a terminal to check the entry point.
-3. Open **MaRLIS TX streaming** from the Applications menu. The window should
+3. Open **MaRLIS** from the Applications menu. The window should
    open without a terminal, with `data/` as the default output directory
    on first use and **Run** disabled while the scanner is unavailable.
 

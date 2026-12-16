@@ -9,7 +9,7 @@ set "marlisEnv=%LOCALAPPDATA%\QA\tx-streaming\gui-venv"
 if defined MARLIS_TX_STREAMING_VENV for %%I in ("%MARLIS_TX_STREAMING_VENV%") do set "marlisEnv=%%~fI"
 set "marlisPython=%marlisEnv%\Scripts\pythonw.exe"
 if not exist "%marlisPython%" (
-    echo The local MaRLIS TX streaming environment was not found.
+    echo The local MaRLIS environment was not found.
     echo Run "Install and Open MaRLIS.cmd" first.
     goto :failed
 )

@@ -5,6 +5,9 @@ from dataclasses import dataclass
 from threading import Event, Lock
 
 
+STOPPED_BY_USER = "Acquisition stopped by user"
+
+
 @dataclass(frozen=True)
 class SequenceTiming:
     duration_s: float
