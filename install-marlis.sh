@@ -53,15 +53,20 @@ import sys
 from tempfile import TemporaryDirectory
 
 
+def escape_desktop_value(value):
+    return value.translate(str.maketrans({"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}))
+
+
 def quote_exec_argument(value):
     # Exec quoting is applied before the desktop entry's string escapes.
     quoted = "".join("\\" + char if char in '$`"\\' else char for char in value)
-    escaped = quoted.translate(str.maketrans({"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t", "%": "%%"}))
+    escaped = escape_desktop_value(quoted).replace("%", "%%")
     return f'"{escaped}"'
 
 
 root, entry, venv = map(Path, sys.argv[1:4])
 launcher = root / "open-marlis.sh"
+icon = escape_desktop_value(str(root / "src/gui/marlis.png"))
 arguments = " ".join(quote_exec_argument(value) for value in (
     f"MARLIS_TX_STREAMING_VENV={venv}", "/bin/bash", str(launcher), *sys.argv[4:],
 ))
@@ -72,6 +77,8 @@ with TemporaryDirectory(prefix=".qa-acquisition-", dir=entry.parent) as temp:
         "[Desktop Entry]\n"
         "Type=Application\n"
         "Name=MaRLIS\n"
+        f"Icon={icon}\n"
+        "StartupWMClass=MaRLIS TX streaming\n"
         f"Exec=/usr/bin/env {arguments}\n"
         "Terminal=false\n",
         encoding="utf-8",

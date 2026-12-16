@@ -1,15 +1,14 @@
 # Desktop acquisition
 
-## Run the two checkouts
+## Run MaRLIS from a checkout
 
-Keep the normal MaRLIS checkout on `main` and use a separate checkout on
-`tx_streaming`, for example `marlis-tx-streaming`. Run each checkout's installer
-once, then start MaRLIS with its own opener. The TX streaming branch installs
-its commit-pinned MaRCoS client with Git into a separate per-user environment.
-Keep scanner profiles, controller settings and run configuration local to each
-checkout. Copy any existing settings you need into the new checkout before
-changing them. Each checkout keeps its own desktop preferences, including the
-last output folder and workflow parameters.
+Run the installer from the checkout you want to open. It installs the pinned
+MaRCoS client with Git into a per-user environment. Keep scanner profiles,
+controller settings and run configuration local to each checkout.
+
+If you use multiple checkouts, open each from its own launcher in the
+repository folder. The **MaRLIS** shortcut in the system menu points to the
+checkout whose installer you ran most recently.
 
 Set `MARLIS_TX_STREAMING_VENV` to an absolute path to use a different local
 environment. Use the same setting during installation and when opening this
@@ -21,10 +20,12 @@ From the repository folder, double-click **Install and Open MaRLIS.cmd** on
 first use or after the requirements change. It needs Python 3.14 and
 installs into `%LOCALAPPDATA%\QA\tx-streaming\gui-venv` on the current PC, outside
 OneDrive. The installer keeps its terminal visible for installation and
-startup output. It prepares the local configuration for opening the GUI
-and previewing sequences. Once installed, double-click **Open MaRLIS.cmd**.
-A console may appear briefly while the launcher starts MaRLIS in a separate
-process. **Run** starts an acquisition.
+startup output. It prepares the local configuration and creates a per-user
+**MaRLIS** shortcut in the Start menu using the MaRLIS icon. The shortcut
+opens this checkout with the installed environment and without a console.
+Re-run the installer if you move the checkout or change the environment path.
+You can also use **Open MaRLIS.cmd** from the repository folder.
+**Run** starts an acquisition.
 
 ## Ubuntu launchers
 
@@ -38,10 +39,11 @@ bash ./install-marlis.sh
 
 The installer creates a per-user environment under
 `${XDG_DATA_HOME:-$HOME/.local/share}/qa-acquisition/tx-streaming/gui-venv`
-and registers **MaRLIS** in the Applications menu. If both checkouts are
-installed, use the launcher in the corresponding checkout to choose which
-one to open. To update the menu entry for this checkout, run its installer
-again with the GUI options you want it to keep.
+and registers **MaRLIS** with its icon in the Applications menu. To update
+an existing menu entry, run the installer again with the GUI options you want
+it to keep. In the Ubuntu dock, hold
+**Ctrl** while clicking MaRLIS to open another window. Additional windows can
+review acquisitions while the first window keeps the acquisition controls.
 
 ### Test without a scanner
 

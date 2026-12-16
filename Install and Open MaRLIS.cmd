@@ -29,6 +29,9 @@ echo Installing the MaRLIS requirements...
 if errorlevel 1 goto :failed
 "%marlisPython%" -I -B "src\gui\setup_config.py"
 if errorlevel 1 goto :failed
+"%marlisPython%" -I -B "src\gui\windows_launcher.pyw" --install-shortcut
+if errorlevel 1 goto :failed
+echo MaRLIS is available from the Start menu.
 set "PYTHONPATH=%CD%\src"
 set "MPLCONFIGDIR=%LOCALAPPDATA%\QA\tx-streaming\matplotlib"
 rem Read installed dependency caches. Keep -B to prevent writes in OneDrive.

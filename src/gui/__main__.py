@@ -70,14 +70,18 @@ def main() -> int:
     if sys.platform == "win32":
         from ctypes import c_long, c_wchar_p, windll
 
+        from .windows_identity import WINDOWS_APP_ID
+
         set_app_id = windll.shell32.SetCurrentProcessExplicitAppUserModelID
         set_app_id.argtypes = (c_wchar_p,)
         set_app_id.restype = c_long
-        set_app_id("MaRLIS.Desktop.TXStreaming")
+        set_app_id(WINDOWS_APP_ID)
 
     application = QApplication(sys.argv[:1])
     application.setApplicationName("MaRLIS TX streaming")
     application.setApplicationDisplayName("MaRLIS")
+    if sys.platform.startswith("linux"):
+        application.setDesktopFileName("marlis-tx-streaming")
     application.setWindowIcon(QIcon(str(Path(__file__).with_name("marlis.ico"))))
     try:
         startup = StartupGuard(Path(__file__).resolve().parents[2])

@@ -9,8 +9,8 @@ adapter. Configured acquisitions are recorded in binary MRD v2.
 
 | Platform | Install | Open after installation |
 | --- | --- | --- |
-| Windows | [Install and Open MaRLIS.cmd](Install%20and%20Open%20MaRLIS.cmd) | [Open MaRLIS.cmd](Open%20MaRLIS.cmd) |
-| Linux (Ubuntu) | `bash ./install-marlis.sh` | `bash ./open-marlis.sh` |
+| Windows | [Install and Open MaRLIS.cmd](Install%20and%20Open%20MaRLIS.cmd) | **MaRLIS** in the Start menu or [Open MaRLIS.cmd](Open%20MaRLIS.cmd) |
+| Linux (Ubuntu) | `bash ./install-marlis.sh` | **MaRLIS** in the Applications menu or `bash ./open-marlis.sh` |
 
 See the [desktop setup guide](docs/desktop_gui.md) for requirements and scanner configuration.
 
