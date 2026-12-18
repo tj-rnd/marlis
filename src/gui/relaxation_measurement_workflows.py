@@ -27,15 +27,20 @@ def t1_measurement_duration(values: Values) -> float:
 def preview_t1_measurement(system, values: Values, scanner=None) -> SequencePreviewPlan:
     plan = plan_t1_measurement(system=system, **_sequence_parameters(values))
     labels = tuple(f"{value * 1000:g} ms" for value in values["inversion_times_s"])
-    return SequencePreviewPlan((PreviewSelection("Inversion time", labels),), lambda selected: plan.build_tr(selected[0]))
+    return SequencePreviewPlan(
+        (PreviewSelection("Inversion time", labels),),
+        lambda selected: plan.build_tr(selected[0]),
+        build_full=plan.build,
+    )
 
 
 def preview_t2_measurement(system, values: Values, scanner=None) -> SequencePreviewPlan:
     parameters = _sequence_parameters(values)
-    parameters.update(n_repetitions=1, n_dummies=0)
+    preview_parameters = {**parameters, "n_repetitions": 1, "n_dummies": 0}
     return SequencePreviewPlan(
         (PreviewSelection("Echo train", ("Acquisition train",)),),
-        lambda _selection: build_t2_measurement(system=system, **parameters),
+        lambda _selection: build_t2_measurement(system=system, **preview_parameters),
+        build_full=lambda: build_t2_measurement(system=system, **parameters),
     )
 
 

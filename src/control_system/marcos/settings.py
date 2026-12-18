@@ -141,8 +141,14 @@ def load_settings(
     hardware, legacy = _hardware_settings(path, sections)
     try:
         if legacy:
-            if scanner_path is not None or DEFAULT_SCANNER_PROFILE.exists():
-                raise ValueError("Move the physical calibration fields out of [marcos] to use a scanner profile.")
+            conflict = "Move the physical calibration fields out of [marcos] to use a scanner profile."
+            if scanner_path is not None:
+                raise ValueError(conflict)
+            if DEFAULT_SCANNER_PROFILE.exists():
+                with DEFAULT_SCANNER_PROFILE.open("rb") as source:
+                    profile = tomllib.load(source)
+                if profile not in ({}, {"scanner": {}}):
+                    raise ValueError(conflict)
             return hardware, system, ScannerSettings(**legacy)
     except (TypeError, ValueError) as error:
         raise ValueError(f"Invalid MaRCoS settings in {path}: {error}") from error

@@ -31,12 +31,20 @@ from sequences.noise.noise import build_noise
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "config" / "examples"
 PARK_WORDS = (0x00088000, 0x00098000, 0x000A8000, 0x000B8000)
+SCANNER_PROFILE = """[scanner]
+larmor_hz = 2000000.0
+rf_full_scale_hz = 9000.0
+gradient_full_scale_t_per_m = [0.02, 0.03, 0.04]
+shims_mt_per_m = [0.0, 0.0, 0.0]
+"""
 
 
 class TxStreamingTests(TestCase):
     def setUp(self):
+        scanner_path = Path(self.enterContext(TemporaryDirectory())) / "scanner.toml"
+        scanner_path.write_text(SCANNER_PROFILE, encoding="utf-8")
         hardware, self.system, self.scanner = load_settings(
-            EXAMPLES / "control_system_marcos.toml", scanner_path=EXAMPLES / "scanner.toml",
+            EXAMPLES / "control_system_marcos.toml", scanner_path=scanner_path,
         )
         self.assertEqual(hardware.transfer_mode, "tx_streaming")
         self.stream_settings = replace(hardware, host="127.0.0.1")

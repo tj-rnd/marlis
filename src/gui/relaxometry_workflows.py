@@ -43,7 +43,11 @@ def preview_t1_map(system, values: Values, scanner=None):
 
 
 def preview_t2_map(system, values: Values, scanner=None):
-    return cartesian_preview(plan_mese_trs(system=system, **cartesian_parameters(values)))
+    parameters = cartesian_parameters(values)
+    return cartesian_preview(
+        plan_mese_trs(system=system, **parameters),
+        build_full=lambda: build_mese(system=system, **parameters).sequence,
+    )
 
 
 def _source_volume(image, fov_m, axes, dwell_s, label, index):

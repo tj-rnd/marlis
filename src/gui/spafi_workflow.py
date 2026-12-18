@@ -34,6 +34,7 @@ def preview_spafi(system, values: Values, scanner=None) -> SequencePreviewPlan:
             PreviewSelection("Index", lambda selected: plan.n_dummies if selected[1] else plan.point_count),
         ),
         lambda selected: plan.build_tr(selected[0], selected[2], dummy=bool(selected[1])),
+        build_full=lambda: build_spafi(system=system, **parameters).sequence,
     )
 
 

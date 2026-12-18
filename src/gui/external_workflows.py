@@ -32,7 +32,7 @@ def pulseq_window_series(
         curves = (
             Curve("ADC signal", "Time from ADC window start (ms)", "Signal (nominal mV)",
                   time_ms, window.samples, fixed_units=True),
-            Curve("FFT of this window", "Frequency offset (kHz)", "FFT magnitude (nominal mV)",
+            Curve("FFT of this window", "Frequency offset (kHz)", "FFT (a. u.)",
                   frequency_khz, spectrum, fixed_units=True),
         )
         return label, ResultView(curves, detail, _sampling_values(window.dwell_s, count))

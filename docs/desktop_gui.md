@@ -70,11 +70,19 @@ python -B -m gui
 
 The GUI uses PySide6 Qt Widgets and PyQtGraph. It reads the MaRCoS
 controller choice and the default output directory from `config/run.toml`.
-Both installers and the manual setup command create missing
-`config/run.toml` and `config/control_system_marcos.toml` from
-[the examples](../config/examples/), with MaRCoS selected. They preserve
-existing local configuration. For calibrated previews and acquisitions,
-fill in the scanner profile and controller settings for your equipment.
+The installers and manual setup create missing `config/run.toml`,
+`config/control_system_marcos.toml` and `config/scanner.toml` from
+[the examples](../config/examples/). The scanner template has no calibration
+values. MaRLIS keeps the populated profile in the local, Git-ignored file.
+Set the controller address and hardware settings for your scanner before
+connecting.
+
+If the scanner profile is missing or incomplete, open **View scanner
+parameters** to enter the calibration values and select **Save**.
+Empty fields show examples in their display units. Each field requires a
+value before saving. **Run** becomes available once the profile is valid
+and the board is ready.
+If the profile is already valid, select **Edit parameters** from the viewer.
 `--config` and `--controller-settings` accept absolute paths or
 paths relative to the repository root.
 
@@ -209,9 +217,14 @@ where applicable. Adaptive calibrations show the initial acquisition.
 The diffusion plots shade the preparation. Rabiflops uses the
 accepted transmit scale in the local scanner profile.
 
-Raw FID and Raw Spin Echo take **Shim offsets (mT/m, XYZ)** for each run.
-The default is `0, 0, 0`. The entered offsets apply to the acquisition and
-are recorded in its MRD. The scanner profile stays separate.
+Raw FID and Raw Spin Echo accept an absolute **Larmor frequency (MHz)** for
+each run. Leave it blank to use the active scanner profile's frequency.
+Their **Shim offsets (mT/m, XYZ)** default to `0, 0, 0`.
+The run frequency and shim settings are recorded in the MRD.
+
+Spin Echo and Raw Spin Echo show **Linewidth (FWHM)** in Hz for the
+largest peak of the magnitude spectrum. The result is **Unavailable**
+when the peak lacks two half-height crossings.
 
 For an external Pulseq file or folder, select the starting block and a
 span of up to 32 blocks. The plot time begins at the selected block.

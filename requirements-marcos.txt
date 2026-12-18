@@ -1,6 +1,6 @@
 -r requirements.txt
 
 # MaRCoS TXS2 client 1.2.0, pinned to its upstream commit.
-marcos-client @ git+https://github.com/marcos-mri/marcos.git@f8dab93a999e03e8b5dbbf50f0bd986dc2db6ccd#subdirectory=client
+marcos-client @ git+https://github.com/marcos-mri/marcos.git@670cf94d173ee70bf5821decbd307eefb37a3092#subdirectory=client
 marga-pulseq==0.2.2
 msgpack==1.2.4

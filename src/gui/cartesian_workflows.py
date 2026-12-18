@@ -52,11 +52,21 @@ def cartesian_parameters(values: Values) -> dict:
 
 
 def preview_rare(system: Opts, values: Values, scanner=None) -> SequencePreviewPlan:
-    return cartesian_preview(plan_rare_trs(system=system, **cartesian_parameters(values)))
+    parameters = cartesian_parameters(values)
+    return cartesian_preview(
+        plan_rare_trs(system=system, **parameters),
+        build_full=lambda: build_rare(system=system, **parameters).sequence,
+    )
 
 
-def preview_dwi(system: Opts, values: Values, scanner=None, *, planner=plan_dwi_trs) -> SequencePreviewPlan:
-    return cartesian_preview(planner(system=system, **cartesian_parameters(values)))
+def preview_dwi(
+    system: Opts, values: Values, scanner=None, *, planner=plan_dwi_trs, builder=build_dwi,
+) -> SequencePreviewPlan:
+    parameters = cartesian_parameters(values)
+    return cartesian_preview(
+        planner(system=system, **parameters),
+        build_full=lambda: builder(system=system, **parameters).sequence,
+    )
 
 
 def run_rare(execution: Execution, values: Values) -> RunResult:

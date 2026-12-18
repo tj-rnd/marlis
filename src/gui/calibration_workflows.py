@@ -5,22 +5,19 @@ from time import monotonic
 import numpy as np
 
 from mrd_io.workflows.rabiflops_mrd import run_rabiflops_mrd
+from mrd_io.workflows.rabiflops_time_mrd import run_rabiflops_time_mrd
 from mrd_io.workflows.shimming_mrd import run_shimming_mrd
 from mrd_io.workflows.spin_echo_rabiflops_mrd import run_spin_echo_rabiflops_mrd
 from sequences.fid.rabiflops import _rabi_response
 from sequences.fid.shimming import shim_search_rounds
+from sequences.rabiflops_time import plan_rabiflops_time
 
 from .shimming_views import shim_overviews, shim_trial_view
 from .workflows import CalibrationField, Curve, Execution, Progress, ResultView, RunResult, Values, _analyze, _save_run
 
 
-def run_rabiflops(execution: Execution, values: Values, *, echo: bool) -> RunResult:
-    parameters = values.copy()
-    count_amplitudes = parameters.pop("n_amplitudes")
-    start, end = parameters.pop("start_percent"), parameters.pop("end_percent")
-    percentages = np.linspace(start, end, count_amplitudes)
-    scans = parameters["n_scans"]
-    total = count_amplitudes * scans
+def _sweep_receiver(execution: Execution, labels: tuple[str, ...], scans: int, *, echo: bool, point: str):
+    total = len(labels) * scans
     pending = []
     next_update = 0.0
 
@@ -28,18 +25,28 @@ def run_rabiflops(execution: Execution, values: Values, *, echo: bool) -> RunRes
         nonlocal next_update
         pending.append(window)
         index = window.index + 1
-        amplitude = (index - 1) // scans
+        group = (index - 1) // scans
         if len(pending) == scans:
-            label = f"RF amplitude {percentages[amplitude]:.5g}%"
+            label = labels[group]
             view = _analyze(pending, echo=echo)
             pending.clear()
             execution.report(Progress(f"Acquired {label}", index, total,
                                       acquisition_view=view, acquisition_label=label))
             next_update = monotonic() + 0.2
         elif monotonic() >= next_update:
-            execution.report(Progress(f"Receiving amplitude {amplitude + 1} of {count_amplitudes}", index, total))
+            execution.report(Progress(f"Receiving {point} {group + 1} of {len(labels)}", index, total))
             next_update = monotonic() + 0.2
 
+    return receive
+
+
+def run_rabiflops(execution: Execution, values: Values, *, echo: bool) -> RunResult:
+    parameters = values.copy()
+    count_amplitudes = parameters.pop("n_amplitudes")
+    start, end = parameters.pop("start_percent"), parameters.pop("end_percent")
+    percentages = np.linspace(start, end, count_amplitudes)
+    labels = tuple(f"RF amplitude {value:.5g}%" for value in percentages)
+    receive = _sweep_receiver(execution, labels, parameters["n_scans"], echo=echo, point="amplitude")
     parameters.update(rf_full_scale_hz=execution.scanner.rf_full_scale_hz, on_window=receive)
     if echo:
         name, writer = "spin_echo_rabiflops", run_spin_echo_rabiflops_mrd
@@ -72,6 +79,68 @@ def run_rabiflops(execution: Execution, values: Values, *, echo: bool) -> RunRes
     proposal = analysis.proposed_rf_full_scale_hz
     changes = () if proposal is None else (CalibrationField("rf_full_scale_hz", "RF full scale", "Hz", proposal),)
     return RunResult(ResultView((response,), detail), path.name, changes, overview)
+
+
+_RABI_TIME_ANALYSIS_FIELDS = ("integration_width_hz", "phase_width_hz", "exclude_last")
+
+
+def rabiflops_time_plan(system, values: Values, scanner, *, echo: bool):
+    if scanner is None:
+        raise ValueError("A scanner profile is required for Rabiflops.")
+    parameters = {key: value for key, value in values.items() if key not in _RABI_TIME_ANALYSIS_FIELDS}
+    return plan_rabiflops_time(
+        system=system, echo=echo, rf_full_scale_hz=scanner.rf_full_scale_hz, **parameters,
+    )
+
+
+def rabiflops_time_label(duration_s: float) -> str:
+    return f"RF duration {duration_s * 1e6:.8g} µs"
+
+
+def rabiflops_time_summary(analysis, *, echo: bool, amplitude_percent: float,
+                           refocusing_ratio: float = 2.0, exclude_last: int = 0):
+    durations_us = analysis.durations_s * 1e6
+    qualifier = "Excitation" if echo else "RF"
+    title = "Echo response" if echo else "Rabi response"
+    units = "Echo peak (mV)" if echo else "Spectral integral (mV)"
+    fit = None
+    if analysis.fit_parameters is not None:
+        last_fitted = len(durations_us) - 1 - exclude_last
+        axis = np.linspace(durations_us[0], durations_us[last_fitted], 300)
+        fit = (axis, _rabi_response(axis, *analysis.fit_parameters))
+    curve = Curve(title, f"{qualifier} duration (µs)", units, durations_us, analysis.response, fit)
+    details = [f"Fixed RF amplitude: {amplitude_percent:.5g}%"]
+    if echo:
+        details.append(f"Refocusing ratio: {refocusing_ratio:.5g}")
+        details.append(f"Strongest echo: {durations_us[analysis.best_index]:.8g} µs excitation")
+    if analysis.rf_90_duration_s is not None:
+        details.append(f"Estimated 90° duration: {analysis.rf_90_duration_s * 1e6:.5g} µs")
+    if analysis.fit_detail:
+        details.append(analysis.fit_detail)
+    return ("Summary" if echo else "Fit"), ResultView((curve,), " · ".join(details))
+
+
+def run_rabiflops_time(execution: Execution, values: Values, *, echo: bool) -> RunResult:
+    plan = rabiflops_time_plan(execution.controller.system, values, execution.scanner, echo=echo)
+    analysis_parameters = {key: values[key] for key in _RABI_TIME_ANALYSIS_FIELDS if key in values}
+    labels = tuple(rabiflops_time_label(value) for value in plan.durations_s)
+    receive = _sweep_receiver(execution, labels, plan.n_scans, echo=echo, point="duration")
+    name = "spin_echo_rabiflops_time" if echo else "rabiflops_time"
+    path, result = _save_run(execution, name, lambda path: run_rabiflops_time_mrd(
+        execution.controller, path, plan=plan, on_window=receive, **analysis_parameters,
+    ))
+    if result.outcome.status != "completed" or result.analysis is None:
+        detail = result.outcome.detail or "Rabiflops did not produce an analysis."
+        raise RuntimeError(f"{detail} Partial MRD: {path}")
+
+    analysis = result.analysis
+    overview, view = rabiflops_time_summary(
+        analysis, echo=echo, amplitude_percent=plan.amplitude_percent, refocusing_ratio=plan.refocusing_ratio,
+        exclude_last=analysis_parameters.get("exclude_last", 0),
+    )
+    proposal = analysis.proposed_rf_full_scale_hz
+    changes = () if proposal is None else (CalibrationField("rf_full_scale_hz", "RF full scale", "Hz", proposal),)
+    return RunResult(view, path.name, changes, overview)
 
 
 def shim_trials(values: Values) -> int:

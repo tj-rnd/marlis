@@ -1,7 +1,6 @@
-
+# Enter the calibration for your scanner before using it for an acquisition.
 [scanner]
-larmor_hz = 1981122.0359802246
-rf_full_scale_hz = 13086.349489447208
-gradient_full_scale_t_per_m = [0.029569594336532057, 0.034901207276485165, 0.03185517608949989]
-shims_mt_per_m = [0.032161832456553664, 0.025997486907446687, -0.010209388589690463]
-
+# larmor_hz = <positive frequency in Hz>
+# rf_full_scale_hz = <positive RF full scale in Hz>
+# gradient_full_scale_t_per_m = [<X>, <Y>, <Z>]  # Positive full scales in T/m
+# shims_mt_per_m = [<X>, <Y>, <Z>]  # Signed offsets in mT/m

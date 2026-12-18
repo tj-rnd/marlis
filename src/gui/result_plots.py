@@ -6,7 +6,7 @@ from math import floor
 import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import QGridLayout, QPushButton, QSizePolicy, QToolTip, QWidget
+from PySide6.QtWidgets import QGraphicsLineItem, QGridLayout, QPushButton, QSizePolicy, QToolTip, QWidget
 import pyqtgraph as pg
 
 
@@ -207,6 +207,27 @@ class _ResultImageItem(pg.ImageItem):
         super().__init__(axisOrder="row-major")
         self._hover_image = None
         self._hover_position = None
+        self._kspace_center_lines = ()
+
+    def set_kspace_center_visible(self, visible):
+        if not visible:
+            for line in self._kspace_center_lines:
+                line.hide()
+            return
+        if not self._kspace_center_lines:
+            pen = pg.mkPen((94, 219, 213, 180), width=1, cosmetic=True)
+            self._kspace_center_lines = tuple(QGraphicsLineItem(self) for _ in range(2))
+            for line in self._kspace_center_lines:
+                line.setPen(pen)
+                line.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        # Image-local geometry keeps both lines within the sampled grid.
+        rect = self.boundingRect()
+        center = rect.center()
+        horizontal, vertical = self._kspace_center_lines
+        horizontal.setLine(rect.left(), center.y(), rect.right(), center.y())
+        vertical.setLine(center.x(), rect.top(), center.x(), rect.bottom())
+        horizontal.show()
+        vertical.show()
 
     def set_sample_hover_image(self, image):
         self._hover_image = image if image.sample_magnitude_mv is not None else None
@@ -297,6 +318,7 @@ def _draw_image(chart, item, bar, image, *, fit_axes=True):
         bar.setLevels(image.levels)
     item.setImage(image.magnitude, autoLevels=False, levels=image.levels)
     item.setRect(*image.extent)
+    item.set_kspace_center_visible(image.show_kspace_center)
     item.set_sample_hover_image(image)
 
 

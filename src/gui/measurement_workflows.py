@@ -147,7 +147,7 @@ def noise_scan_view(analysis: NoiseAnalysis, index: int, dwell: float) -> Result
     spectrum = np.fft.fftshift(np.fft.fft(samples))
     curves = (
         Curve("Acquired noise", "Time (ms)", "Signal (µV)", analysis.time_s * 1e3, samples),
-        Curve("Spectrum", "Frequency offset (kHz)", "Spectrum (µV)", analysis.frequency_hz * 1e-3, spectrum),
+        Curve("Spectrum", "Frequency offset (kHz)", "FFT (a. u.)", analysis.frequency_hz * 1e-3, spectrum),
     )
     detail = (f"RMS (2σ, real) {analysis.twice_real_std_uv[index]:.4f} µV"
               f" · Johnson reference {analysis.johnson_uv:.4f} µV"
@@ -182,7 +182,7 @@ def run_receiver_noise(execution: Execution, values: Values, *, profile: bool = 
     samples = np.stack([window.samples for window in acquisition.windows])
     if fit_order is not None:
         result = analyze_noise_profile(samples, dwell_s=dwell, sample_to_uv=sample_to_uv, fit_order=fit_order)
-        curves = (Curve("Receiver noise profile", "Frequency offset (kHz)", "Spectral scatter (µV)",
+        curves = (Curve("Receiver noise profile", "Frequency offset (kHz)", "Spectral scatter (a. u.)",
                         result.frequency_hz * 1e-3, result.profile_uv,
                         (result.frequency_hz * 1e-3, result.fitted_uv)),)
         detail = f"Fitted peak offset: {result.peak_offset_hz:.5g} Hz"

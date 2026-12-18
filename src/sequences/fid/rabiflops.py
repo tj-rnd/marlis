@@ -128,6 +128,22 @@ def _fit_response(x, integrals):
     return tuple(float(value) for value in parameters), ""
 
 
+def _spectral_response(windows, *, dwell_s, integration_width_hz, phase_width_hz):
+    """Measure the phase-corrected spectral integral per RF sweep point."""
+    time_s, mean_signal, frequency, spectra = _fid_fft(windows, dwell_s)
+    spectra *= dwell_s
+    phase_mask = np.abs(frequency) <= phase_width_hz / 2
+    integration_mask = np.abs(frequency) <= integration_width_hz / 2
+    if phase_mask.sum() < 2 or integration_mask.sum() < 2:
+        raise ValueError("Phase and integration windows must contain at least two frequency bins.")
+    phase_integral = trapezoid(spectra[:, phase_mask], frequency[phase_mask], axis=-1)
+    spectra *= np.exp(-1j * np.angle(phase_integral)[:, None])
+    integrals = trapezoid(spectra[:, integration_mask].real, frequency[integration_mask], axis=-1)
+    if not np.all(np.isfinite(integrals)):
+        raise ValueError("Rabiflops produced nonfinite spectral integrals.")
+    return time_s, mean_signal, frequency, spectra, integration_mask, integrals
+
+
 def analyze_rabiflops(
     data: ArrayLike,
     amplitudes_percent: ArrayLike,
@@ -154,17 +170,9 @@ def analyze_rabiflops(
     if type(exclude_last) is not int or not 0 <= exclude_last < len(percentages):
         raise ValueError("Exclusion count must leave at least one measured amplitude.")
 
-    time_s, mean_signal, frequency, spectra = _fid_fft(windows, dwell_s)
-    spectra *= dwell_s
-    phase_mask = np.abs(frequency) <= phase_width_hz / 2
-    integration_mask = np.abs(frequency) <= integration_width_hz / 2
-    if phase_mask.sum() < 2 or integration_mask.sum() < 2:
-        raise ValueError("Phase and integration windows must contain at least two frequency bins.")
-    phase_integral = trapezoid(spectra[:, phase_mask], frequency[phase_mask], axis=-1)
-    spectra *= np.exp(-1j * np.angle(phase_integral)[:, None])
-    integrals = trapezoid(spectra[:, integration_mask].real, frequency[integration_mask], axis=-1)
-    if not np.all(np.isfinite(integrals)):
-        raise ValueError("Rabiflops produced nonfinite spectral integrals.")
+    time_s, mean_signal, frequency, spectra, integration_mask, integrals = _spectral_response(
+        windows, dwell_s=dwell_s, integration_width_hz=integration_width_hz, phase_width_hz=phase_width_hz,
+    )
 
     fit_count = len(percentages) - exclude_last
     fit_amplitudes = percentages[:fit_count]

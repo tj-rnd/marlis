@@ -19,6 +19,7 @@ from mrd_io.workflows.echo_train_mrd import read_echo_train_mrd
 from mrd_io.workflows.pulseq_file_mrd import read_pulseq_file_mrd
 from mrd_io.workflows.rare_mrd import reconstruct_rare_mrd
 from mrd_io.workflows.rabiflops_mrd import analyze_rabiflops_mrd
+from mrd_io.workflows.rabiflops_time_mrd import analyze_rabiflops_time_mrd, rabiflops_time_metadata
 from mrd_io.workflows.relaxation_measurement_mrd import read_relaxation_measurement_mrd
 from mrd_io.workflows.relaxometry_mrd import RelaxometryResult, read_relaxometry_mrd
 from mrd_io.workflows.shimming_mrd import read_shimming_mrd
@@ -50,6 +51,7 @@ from snraware.processing import background_roi_reference, qc_view_reflections, r
 from snraware.qc_archive import read_snraware_qc
 
 from .acquisition_parameters import AcquisitionParameters, acquisition_parameters
+from .calibration_workflows import rabiflops_time_label, rabiflops_time_summary
 from .echo_train_workflows import echo_train_initial_summary, echo_train_views
 from .external_workflows import pulseq_window_series
 from .measurement_workflows import gradient_axis_summaries, gradient_summary_trace, noise_scan_view, projection_view
@@ -144,10 +146,10 @@ def _stack(windows):
     return np.stack([window.data[0] for window in windows]), dwell
 
 
-def _signal(windows, *, echo):
+def _signal(windows, *, echo, echo_linewidth=False):
     samples, dwell = _stack(windows)
     analyze = analyze_spin_echo if echo else analyze_fid
-    return _view(analyze(samples, dwell_s=dwell), dwell, echo=echo)
+    return _view(analyze(samples, dwell_s=dwell), dwell, echo=echo, echo_linewidth=echo_linewidth)
 
 
 def _calibration(key, value, *, title="Calibration result"):
@@ -299,6 +301,28 @@ def _rabiflops(run, base, meta):
     return replace(restored, summaries=((label, ResultView((curve,), detail)),), calibration_options=options)
 
 
+def _rabiflops_time(run, base, _meta):
+    settings = rabiflops_time_metadata(run)
+    acquisitions = []
+    for index, group in groupby(run.acquisitions, key=lambda adc: adc.head.idx.set):
+        windows = tuple(group)
+        label = rabiflops_time_label(settings.durations_s[index])
+        if len(windows) < settings.n_scans:
+            label += " (partial)"
+        acquisitions.append((label, _signal(windows, echo=settings.echo)))
+    restored = replace(base, acquisitions=tuple(acquisitions))
+    if run.status != "completed":
+        return restored
+    analysis = analyze_rabiflops_time_mrd(run)
+    label, view = rabiflops_time_summary(
+        analysis, echo=settings.echo, amplitude_percent=settings.amplitude_percent,
+        refocusing_ratio=settings.refocusing_ratio, exclude_last=settings.exclude_last,
+    )
+    value = analysis.proposed_rf_full_scale_hz
+    options = () if value is None else _calibration("rf_full_scale_hz", value)
+    return replace(restored, summaries=((label, view),), calibration_options=options)
+
+
 def _projection(run, base, meta):
     analysis = analyze_spin_echo_1d_mrd(run, allow_partial=True)
     axis = meta["qa.spin_echo_1d.axis"].upper()
@@ -374,7 +398,7 @@ def _noise(run, base, meta):
         analysis = analyze_noise_profile(samples, dwell_s=dwell, sample_to_uv=scale,
                                          fit_order=meta["qa.noise.fit_order"])
         freq = analysis.frequency_hz * 1e-3
-        curves = (Curve("Receiver noise profile", "Frequency offset (kHz)", "Spectral scatter (µV)",
+        curves = (Curve("Receiver noise profile", "Frequency offset (kHz)", "Spectral scatter (a. u.)",
                         freq, analysis.profile_uv, (freq, analysis.fitted_uv)),)
         detail = f"Fitted peak offset: {analysis.peak_offset_hz:.5g} Hz"
     else:
@@ -674,6 +698,8 @@ _ANALYZERS = {
     **dict.fromkeys(_FREQUENCY, _frequency),
     **dict.fromkeys(_SHIMS, _shimming),
     **dict.fromkeys(_RF, _rabiflops),
+    "rabiflops_time": _rabiflops_time,
+    "spin_echo_rabiflops_time": _rabiflops_time,
     **dict.fromkeys(_NOISE, _noise),
     "spin_echo_1d": _projection,
     "gradient_efficiency": _gradient_efficiency,
@@ -911,7 +937,8 @@ def load_history(path: Path, map_version: int | None = None) -> HistoryResult:
     if not run.acquisitions:
         return replace(base, detail="No complete ADC windows are available.")
     if name in _SIGNALS:
-        result = replace(base, view=_signal(run.acquisitions, echo=name.startswith("spin_echo")))
+        echo = name.startswith("spin_echo")
+        result = replace(base, view=_signal(run.acquisitions, echo=echo, echo_linewidth=echo))
     elif name in _DIFFUSION_SERIES:
         result = _diffusion_series(path, run, base)
     elif name in _RELAXOMETRY_MAPS:

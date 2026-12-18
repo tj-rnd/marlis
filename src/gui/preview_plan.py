@@ -25,6 +25,7 @@ class SequencePreviewPlan:
     build: Callable[[tuple[int, ...]], Sequence]
     range_label: str = "Full TR"
     preserve_boundary: bool = False
+    build_full: Callable[[], Sequence] | None = None
 
 
 class TrPreviewPlan(Protocol):
@@ -45,8 +46,11 @@ def tr_preview_selections(plan: TrPreviewPlan) -> tuple[PreviewSelection, ...]:
     )
 
 
-def cartesian_preview(plan: TrPreviewPlan) -> SequencePreviewPlan:
+def cartesian_preview(
+    plan: TrPreviewPlan, *, build_full: Callable[[], Sequence] | None = None,
+) -> SequencePreviewPlan:
     return SequencePreviewPlan(
         tr_preview_selections(plan),
         lambda selected: plan.build_tr(selected[1], dummy=bool(selected[0])),
+        build_full=build_full,
     )

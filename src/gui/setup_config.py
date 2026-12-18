@@ -22,12 +22,13 @@ def _write_missing(path: Path, contents: bytes) -> None:
 
 
 def initialize_gui_config(repo_root: Path) -> None:
-    """Seed missing run and controller TOMLs from the repository examples."""
+    """Seed missing run, controller and scanner TOMLs from the repository templates."""
     config_directory = repo_root / "config"
     examples = config_directory / "examples"
-    controller_path = config_directory / "control_system_marcos.toml"
-    if not (controller_path.exists() or controller_path.is_symlink()):
-        _write_missing(controller_path, (examples / controller_path.name).read_bytes())
+    for name in ("control_system_marcos.toml", "scanner.toml"):
+        path = config_directory / name
+        if not (path.exists() or path.is_symlink()):
+            _write_missing(path, (examples / name).read_bytes())
 
     run_path = config_directory / "run.toml"
     if not (run_path.exists() or run_path.is_symlink()):

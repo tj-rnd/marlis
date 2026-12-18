@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from sequences.spds.spds import plan_spds_trs
-from sequences.spgr.spgr import plan_spgr_trs
+from sequences.spgr.spgr import build_spgr, plan_spgr_trs
 
 from .preview_plan import PreviewSelection, SequencePreviewPlan
 
@@ -47,4 +47,5 @@ def preview_spgr(system: Opts, values: Values, scanner: ScannerSettings | None =
             PreviewSelection("Axis", lambda selected: ("—",) if selected[0] == 2 else axes),
         ),
         lambda selected: plan.build_tr(kinds[selected[0]], selected[1]),
+        build_full=lambda: build_spgr(system=system, **parameters),
     )

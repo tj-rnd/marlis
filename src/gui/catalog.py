@@ -22,6 +22,7 @@ from sequences.fid.find_larmor import build_find_larmor, run_find_larmor
 from sequences.fid.shimming import build_shimming, run_shimming
 from sequences.noise.noise import DEFAULT_LNA_GAIN_DB, build_noise
 from sequences.noise.noise_profile import build_noise_profile
+from sequences.rabiflops_time import plan_rabiflops_time
 from sequences.rare.rare import build_rare
 from sequences.rare.rare_echo_train import build_rare_echo_train
 from sequences.relaxometry.mese import build_mese
@@ -39,13 +40,13 @@ from sequences.spin_echo_1d.gradient_efficiency_1d import (
 )
 from sequences.spin_echo_1d.spin_echo_1d import build_spin_echo_1d
 
-from .calibration_workflows import run_rabiflops, run_shims, shim_trials
+from .calibration_workflows import run_rabiflops, run_rabiflops_time, run_shims, shim_trials
 from .cartesian_workflows import cartesian_duration, preview_dwi, preview_rare, run_adc_map, run_dwi, run_rare
 from .composite_preview import preview_adc_map, preview_external_file, preview_external_folder, preview_rapid
 from .echo_train_workflows import echo_train_duration, run_echo_train
 from .external_workflows import external_scan_count, run_external_file
 from .mapping_preview import preview_spds, preview_spgr
-from .measurement_preview import preview_measurement
+from .measurement_preview import preview_measurement, preview_rabiflops_time
 from .rapid_workflow import run_rapid
 from .relaxation_measurement_workflows import (
     preview_t1_measurement, preview_t2_measurement, run_relaxation_measurement, t1_measurement_duration,
@@ -57,7 +58,9 @@ from .spafi_workflow import preview_spafi, run_spafi, spafi_duration
 from .spds_workflow import run_spds, spds_duration, spds_sampling
 from .spgr_workflow import run_spgr, spgr_duration
 from .measurement_workflows import gradient_trial_count, run_gradient_efficiency, run_projection, run_receiver_noise
-from .workflows import Parameter, Workflow, _duration, _fid_parameters, _run_calibration, _run_single, _sampling
+from .workflows import (
+    Parameter, Workflow, _duration, _fid_parameters, _run_calibration, _run_single, _sampling, run_raw_signal,
+)
 
 
 _PROTON_GAMMA = Opts().gamma
@@ -112,6 +115,10 @@ _UNITS = {
     "n_dummies": ("Dummy scans", 1),
     "n_noise": ("Noise windows", 1),
     "n_amplitudes": ("Amplitudes", 1),
+    "n_points": ("Number of points", 1),
+    "amplitude_percent": ("Fixed RF amplitude (%)", 1),
+    "start_duration_s": ("Start duration (µs)", 1e-6),
+    "end_duration_s": ("End duration (µs)", 1e-6),
     "custom_mask": ("Custom phase mask (JSON array)", 1),
     "start_percent": ("Start amplitude (%)", 1),
     "end_percent": ("End amplitude (%)", 1),
@@ -124,10 +131,11 @@ _UNITS = {
     "lna_gain_db": ("LNA gain (dB)", 1),
 }
 _MINIMUM = {"n_dummies": 0, "n_noise": 0, "exclude_last": 0, "n_amplitudes": 2, "fit_order": 0,
-            "inversion_spoiler_flattop": 0}
+            "inversion_spoiler_flattop": 0, "n_points": 2}
 _POSITIVE = {"tr", "te", "dwell", "rf_duration", "rf_ref_duration_s", "refocusing_ratio",
              "integration_width_hz", "phase_width_hz",
-             "start_percent", "end_percent", "known_length_m", "spoiler_cycles", "spoiler_duration_s"}
+             "start_percent", "end_percent", "amplitude_percent", "start_duration_s", "end_duration_s",
+             "known_length_m", "spoiler_cycles", "spoiler_duration_s"}
 
 
 def _field(key, default):
@@ -170,10 +178,15 @@ def _fields(*builders, include=None, omit=(), overrides=None):
                  if key not in omit and (include is None or key in include))
 
 
+def _raw_fields(builder, **options):
+    frequency = Parameter("larmor_hz", "Larmor frequency (MHz)", scale=1e6, positive=True, kind="optional")
+    return (frequency,) + tuple(field for field in _fields(builder, **options) if field.key != "freq_offset")
+
+
 _ECHO = _fields(build_spin_echo)
 _ECHO_RAW = tuple(
     replace(field, label="Excitation duration (µs)") if field.key == "rf_duration" else field
-    for field in _fields(build_spin_echo_raw, overrides={"rf_ref_duration_s": 800e-6})
+    for field in _raw_fields(build_spin_echo_raw, overrides={"rf_ref_duration_s": 800e-6})
 )
 _COUNT = Parameter("n_acquisitions", "Acquisitions", minimum=2, integer=True,
                    default=signature(run_find_larmor).parameters["n_acquisitions"].default)
@@ -187,6 +200,14 @@ _RF_AMPLITUDES = (_field("start_percent", 4.0), _field("end_percent", 15.0), _fi
 _FID_RF = _RF_AMPLITUDES + _fields(run_rabiflops_mrd, omit=("on_window",))
 _ECHO_RF = _RF_AMPLITUDES + _fields(build_spin_echo, omit=(*_ECHO_PHASES, "flip_exc_deg", "flip_ref_deg"),
                                    overrides={"refocusing_ratio": 2.0})
+_RF_TIMES = _fields(
+    plan_rabiflops_time, include=("amplitude_percent", "start_duration_s", "end_duration_s", "n_points"),
+)
+_FID_RF_TIME = _RF_TIMES + _fields(run_rabiflops_mrd, omit=("on_window", "rf_duration"))
+_ECHO_RF_TIME = (
+    _RF_TIMES + _fields(build_spin_echo, omit=(*_ECHO_PHASES, "flip_exc_deg", "flip_ref_deg", "rf_duration"))
+    + _fields(plan_rabiflops_time, include=("refocusing_ratio",))
+)
 
 
 def _frequency_duration(values):
@@ -207,6 +228,10 @@ def _rapid_acquisitions(values):
 
 def _sweep_duration(values):
     return _duration(values) * values["n_amplitudes"]
+
+
+def _time_sweep_duration(values):
+    return _duration(values) * values["n_points"]
 
 
 def _shim_duration(values):
@@ -295,11 +320,15 @@ WORKFLOWS = (
     Workflow("Shimming", "FID", _FID_SHIM, _shim_duration, partial(run_shims, builder=build_shimming, echo=False),
              _sampling, calibration=True, adjusts_shims=True, indexed_results=True, acquisition_count=shim_trials,
              preset_id="shimming", preview=partial(preview_measurement, workflow="shimming")),
-    Workflow("Rabiflops", "FID", _FID_RF, _sweep_duration, partial(run_rabiflops, echo=False), _sampling,
-             calibration=True, indexed_results=True, preset_id="rabiflops",
+    Workflow("Rabiflops sweep amplitude", "FID", _FID_RF, _sweep_duration, partial(run_rabiflops, echo=False),
+             _sampling, calibration=True, indexed_results=True, preference_name="Rabiflops", preset_id="rabiflops",
              preview=partial(preview_measurement, workflow="rabiflops"), preview_needs_scanner=True),
-    Workflow("Raw FID", "FID", _fields(build_fid_raw), _duration, partial(_run_single, builder=build_fid_raw),
-             _sampling, preset_id="fid_raw", preview=partial(preview_measurement, workflow="fid_raw")),
+    Workflow("Rabiflops sweep time", "FID", _FID_RF_TIME, _time_sweep_duration, partial(run_rabiflops_time, echo=False),
+             _sampling, calibration=True, indexed_results=True, preset_id="rabiflops_time",
+             preview=partial(preview_rabiflops_time, echo=False), preview_needs_scanner=True),
+    Workflow("Raw FID", "FID", _raw_fields(build_fid_raw), _duration, partial(run_raw_signal, builder=build_fid_raw),
+             _sampling, preset_id="fid_raw", preview=partial(preview_measurement, workflow="fid_raw"),
+             preview_needs_scanner=True),
     Workflow("Spin echo", "Spin Echo", _ECHO, _duration, partial(_run_single, builder=build_spin_echo, echo=True),
              _sampling, preset_id="spin_echo", preview=partial(preview_measurement, workflow="spin_echo")),
     Workflow("Find Larmor", "Spin Echo", _fields(build_spin_echo, omit=("freq_offset",)) + (_COUNT,),
@@ -312,13 +341,18 @@ WORKFLOWS = (
              calibration=True, adjusts_shims=True, indexed_results=True, acquisition_count=shim_trials,
              preference_name="Shimming (spin echo)", preset_id="spin_echo_shimming",
              preview=partial(preview_measurement, workflow="spin_echo_shimming")),
-    Workflow("Rabiflops", "Spin Echo", _ECHO_RF, _sweep_duration,
+    Workflow("Rabiflops sweep amplitude", "Spin Echo", _ECHO_RF, _sweep_duration,
              partial(run_rabiflops, echo=True), _sampling, calibration=True, indexed_results=True,
              preference_name="Rabiflops (spin echo)", preset_id="spin_echo_rabiflops",
              preview=partial(preview_measurement, workflow="spin_echo_rabiflops"), preview_needs_scanner=True),
+    Workflow("Rabiflops sweep time", "Spin Echo", _ECHO_RF_TIME, _time_sweep_duration,
+             partial(run_rabiflops_time, echo=True), _sampling, calibration=True, indexed_results=True,
+             preset_id="spin_echo_rabiflops_time", preview=partial(preview_rabiflops_time, echo=True),
+             preview_needs_scanner=True),
     Workflow("Raw spin echo", "Spin Echo", _ECHO_RAW,
-             _duration, partial(_run_single, builder=build_spin_echo_raw, echo=True), _sampling,
-             preset_id="spin_echo_raw", preview=partial(preview_measurement, workflow="spin_echo_raw")),
+             _duration, partial(run_raw_signal, builder=build_spin_echo_raw, echo=True), _sampling,
+             preset_id="spin_echo_raw", preview=partial(preview_measurement, workflow="spin_echo_raw"),
+             preview_needs_scanner=True),
     Workflow("Spin echo projection", "Spin Echo 1D", _fields(build_spin_echo_1d), _scans_duration,
              run_projection, _sampling, preset_id="spin_echo_1d",
              preview=partial(preview_measurement, workflow="spin_echo_1d")),
@@ -367,7 +401,7 @@ WORKFLOWS = (
              lambda values: cartesian_duration({**values, "etl": DWI_NAVIGATOR_IMAGING_ETL}),
              partial(run_dwi, builder=build_dwi_navigator), _sampling, nominal_b=_nominal_diffusion_b,
              snraware_default=True, preset_id="dwi_navigator_image",
-             preview=partial(preview_dwi, planner=plan_dwi_navigator_trs)),
+             preview=partial(preview_dwi, planner=plan_dwi_navigator_trs, builder=build_dwi_navigator)),
     Workflow("T₁ Map", "Relaxometry",
              (_field("inversion_times_s", DEFAULT_INVERSION_TIMES_S),
               replace(_field("inversion_spoiler_flattop", 10e-3), label="Spoiler flat-top (ms)")) + _cartesian_fields(

@@ -96,11 +96,24 @@ class DesktopStartupTests(unittest.TestCase):
             patch("gui.window.RunWorker") as worker,
         ):
             root = Path(temporary)
+            profile = root / "scanner.toml"
+            profile.write_text(
+                "[scanner]\n"
+                "larmor_hz = 2000000.0\n"
+                "rf_full_scale_hz = 9000.0\n"
+                "gradient_full_scale_t_per_m = [0.02, 0.03, 0.04]\n"
+                "shims_mt_per_m = [0.0, 0.0, 0.0]\n",
+                encoding="utf-8",
+            )
             settings = RunSettings(controller="marcos", data_dir=root)
-            primary = MainWindow(settings, preferences=QSettings(str(root / "primary.ini"), QSettings.Format.IniFormat),
-                                 presets_directory=root)
-            secondary = MainWindow(settings, preferences=QSettings(str(root / "secondary.ini"), QSettings.Format.IniFormat),
-                                   presets_directory=root, acquisition_control=False)
+            primary = MainWindow(
+                settings, profile=profile, presets_directory=root,
+                preferences=QSettings(str(root / "primary.ini"), QSettings.Format.IniFormat),
+            )
+            secondary = MainWindow(
+                settings, profile=profile, presets_directory=root, acquisition_control=False,
+                preferences=QSettings(str(root / "secondary.ini"), QSettings.Format.IniFormat),
+            )
             try:
                 primary._status_start.stop()
                 primary._finish_initializer("MaRCoS ready", ready=True)
@@ -128,6 +141,7 @@ class DesktopStartupTests(unittest.TestCase):
 
         window = Mock()
         window._worker.control.requested = True
+        window._worker.control.stop_error = None
         window._active_mrd = None
         window._charts = []
         window.progress_bar.value.return_value = 12
@@ -136,12 +150,18 @@ class DesktopStartupTests(unittest.TestCase):
         for partial in ("Partial MRD: ", "Partial MRD at "):
             with self.subTest(partial=partial):
                 MainWindow._fail(window, f"Acquisition stopped by user {partial}{path}")
-                window.status_label.setText.assert_called_with(
-                    f"Acquisition stopped by user \u00b7 Partial MRD saved to {path.name}"
-                )
+                expected = f"Acquisition stopped by user \u00b7 Partial MRD saved to {path.name}"
+                window.status_label.set_error.assert_called_with(expected)
+                window.error_details_button.setVisible.assert_called_with(False)
         diagnostic = "TX streaming gradient serializer did not confirm idle during software park"
+        window._worker.control.stop_error = diagnostic
         MainWindow._fail(window, f"{diagnostic} Partial MRD: {path}")
-        window.status_label.setText.assert_called_with(f"{diagnostic} Partial MRD: {path.name}")
+        expected = f"{diagnostic} Partial MRD: {path.name}"
+        window.status_label.set_error.assert_called_with(expected)
+        window.error_details_button.setVisible.assert_called_with(True)
+        with patch("gui.window.show_error_details") as show_details:
+            MainWindow._show_error_details(window)
+        show_details.assert_called_once_with(window, expected)
 
     def test_failed_run_shortens_all_mrd_notice_formats(self):
         from gui.window import MainWindow
@@ -152,12 +172,16 @@ class DesktopStartupTests(unittest.TestCase):
         window._charts = []
         window.progress_bar.value.return_value = 0
         path = Path.cwd() / "data folder" / "scan.MRD"
+        summary = "Reconstruction failed."
         for label in ("Partial MRD:", "Partial MRD at", "Saved MRD:", "MRD saved to", "MRD:"):
             with self.subTest(label=label):
-                MainWindow._fail(window, f"Reconstruction failed. {label} {path}")
-                expected = f"Reconstruction failed. {label} {path.name}"
-                window.status_label.setText.assert_called_with(f"Failed: {expected}")
-                self.assertEqual(window._active_failure, expected)
+                MainWindow._fail(window, f"{summary}\nProcessing interrupted. {label} {path}")
+                expected = f"{summary}\nProcessing interrupted. {label} {path.name}"
+                window.status_label.set_error.assert_called_with(f"Failed: {summary}")
+                window.error_details_button.setVisible.assert_called_with(True)
+                with patch("gui.window.show_error_details") as show_details:
+                    MainWindow._show_error_details(window)
+                show_details.assert_called_once_with(window, expected)
 
     def test_mrd_import_history_and_snraware_errors_show_only_filename(self):
         from gui.history import _HistoryViewer

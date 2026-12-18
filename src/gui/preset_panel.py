@@ -36,26 +36,54 @@ def _preset_path(text: str, project_directory: Path, label: str) -> Path:
     return path
 
 
+def restore_rabiflops_time_ratio(workflow: Workflow, parameter_text: dict[str, str]) -> None:
+    """Restore the fixed ratio used by early Spin Echo duration sweeps."""
+    if workflow.preset_id == "spin_echo_rabiflops_time":
+        parameter_text.setdefault("refocusing_ratio", "2")
+
+
 def restore_raw_echo_duration(workflow: Workflow, parameter_text: dict[str, str]) -> None:
     """Restore the shared RF duration saved before Raw pulses had separate widths."""
     if workflow.preset_id == "spin_echo_raw" and "rf_duration" in parameter_text:
         parameter_text.setdefault("rf_ref_duration_s", parameter_text["rf_duration"])
 
 
-def prepare_preset(preset: Preset, workflows: dict[str, Workflow], project_directory: Path) -> PreparedPreset:
+def restore_raw_larmor(workflow: Workflow, parameter_text: dict[str, str],
+                       reference_hz: Callable[[], float | None] | None = None) -> None:
+    """Recover an absolute raw carrier from a saved offset and its scanner reference."""
+    if workflow.preset_id not in ("fid_raw", "spin_echo_raw") or "freq_offset" not in parameter_text:
+        return
+    if "larmor_hz" not in parameter_text:
+        if reference_hz is None:
+            return
+        try:
+            target_hz = reference_hz() + float(parameter_text["freq_offset"])
+        except (OSError, ValueError, TypeError, OverflowError):
+            return
+        if not isfinite(target_hz) or target_hz <= 0:
+            return
+        parameter_text["larmor_hz"] = format(target_hz / 1e6, ".15g")
+    del parameter_text["freq_offset"]
+
+
+def prepare_preset(preset: Preset, workflows: dict[str, Workflow], project_directory: Path, *,
+                   reference_hz: Callable[[], float | None] | None = None) -> PreparedPreset:
     """Validate saved values and fill newly added inputs when their value is known."""
     workflow = workflows.get(preset.workflow_id)
     if workflow is None:
         return PreparedPreset(preset, None, {}, None, None, f"Sequence unavailable: {preset.workflow_id}.")
 
     params = {parameter.key: parameter for parameter in workflow.parameters}
-    parameter_text = {key: value for key, value in preset.parameters.items() if key in params}
+    recorded = preset.parameters.copy()
+    restore_raw_larmor(workflow, recorded, reference_hz)
+    parameter_text = {key: value for key, value in recorded.items() if key in params}
     for key in ("start_from_zero", "double_refocus_duration"):
         if key in params:
             parameter_text.setdefault(key, params[key].initial_text())
+    restore_rabiflops_time_ratio(workflow, parameter_text)
     restore_raw_echo_duration(workflow, parameter_text)
     missing = [parameter.label for key, parameter in params.items() if key not in parameter_text]
-    obsolete = sorted(preset.parameters.keys() - params.keys())
+    obsolete = sorted(recorded.keys() - params.keys())
     errors = []
     if missing:
         errors.append(f"Missing parameters: {', '.join(missing)}.")
@@ -99,12 +127,14 @@ class SavedPresets(QWidget):
     delete_requested = Signal()
 
     def __init__(self, directory: Path, project_directory: Path, workflows: dict[str, Workflow],
-                 format_duration: Callable[[float], str], parent=None):
+                 format_duration: Callable[[float], str], parent=None, *,
+                 reference_hz: Callable[[], float | None] | None = None):
         super().__init__(parent)
         self._directory = directory
         self._project_directory = project_directory
         self._workflows = workflows
         self._format_duration = format_duration
+        self._reference_hz = reference_hz
         self._entries: list[PreparedPreset] = []
         self._load_errors: list[str] = []
 
@@ -154,7 +184,7 @@ class SavedPresets(QWidget):
         workflow_ids = {key for key, workflow in self._workflows.items() if workflow.preset_id == workflow_id}
         workflow_ids.add(workflow_id)
         prepared = [
-            prepare_preset(preset, self._workflows, self._project_directory)
+            prepare_preset(preset, self._workflows, self._project_directory, reference_hz=self._reference_hz)
             for preset in presets if preset.workflow_id in workflow_ids
         ]
 

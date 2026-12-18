@@ -42,10 +42,11 @@ The example returns a deterministic synthetic complex FID. Use
    python -m pip install -r requirements-marcos.txt
    ```
 
-2. Copy [`config/examples/scanner.toml`](../../config/examples/scanner.toml)
-   to `config/scanner.toml`. Set Larmor, RF full scale, gradient
-   full scales and shim offsets in its `[scanner]` table. This is the
-   shared source of the accepted physical calibration.
+2. The desktop installer creates a blank `config/scanner.toml` when
+   it is missing. Enter the scanner's Larmor frequency, RF full scale,
+   gradient full scales and shim offsets in the desktop profile editor.
+   For manual setup, copy the [blank profile template](../../config/examples/scanner.toml)
+   to `config/scanner.toml` and fill in the fields in its `[scanner]` table.
 3. Copy [`config/examples/control_system_marcos.toml`](../../config/examples/control_system_marcos.toml)
    to `config/control_system_marcos.toml`. Set the endpoint, board,
    FPGA clock, gradient driver parameters, RX convention and Pulseq timing.
@@ -145,8 +146,8 @@ such as `config/control_system_nexus.toml` is covered by the same rule.
 Create `src/control_system/<name>/adapter.py`, add its configuration and
 optional dependencies, and add a branch in [`registry.py`](registry.py).
 The coordinator and sequence analysis use [`interface.py`](interface.py).
-Use [`config/examples/control_system_custom.toml`](../../config/examples/control_system_custom.toml)
-as a naming and layout example for your own configuration.
+Define the settings in `config/control_system_<name>.toml` using the fields your
+adapter reads.
 
 - Expose the scanner's Pulseq timing limits as `system`.
 - Implement `prepare(sequence)` offline and return adapter-owned prepared

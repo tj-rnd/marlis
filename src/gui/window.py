@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from control_system.registry import create_controller
 from control_system.run_control import STOPPED_BY_USER, RunControl
 from mrd_io import read_mrd_header
-from mrd_io.session import WorkflowInputs, record_mrd_session, workflow_inputs as read_workflow_inputs
+from mrd_io.session import WorkflowInputs, record_mrd_session, scanner_profile, workflow_inputs as read_workflow_inputs
 from run_settings import RunSettings, repository_path_text, resolve_repository_path
 from scanner.system_settings import DEFAULT_SCANNER_PROFILE, ScannerSettings, load_scanner_settings
 from snraware import MIN_READOUT_SAMPLES
@@ -29,14 +29,18 @@ from snraware.desktop_worker import AdcSnrawareStream, SnrawareWorker, T1Snrawar
 from snraware.resources import DEFAULT_RESOURCE_LABEL, available_snraware_resources
 
 from .catalog import EXTERNAL_FILE, EXTERNAL_FOLDER, PRESET_WORKFLOWS, SAVED_PRESET_WORKFLOWS, WORKFLOWS
+from .error_details import ErrorStatusLabel, error_summary, show_error_details
 from .external_dialogs import PulseqFolderReview, choose_pulseq_path, existing_pulseq_file
 from .history import AcquisitionHistory, serialize_calibration
 from .mrd_notices import mrd_notice
 from .preset_legacy import external_pulseq_identity, recover_legacy_inputs
-from .preset_panel import SavedPresets, prepare_preset, restore_raw_echo_duration
+from .preset_panel import (
+    SavedPresets, prepare_preset, restore_rabiflops_time_ratio, restore_raw_echo_duration, restore_raw_larmor,
+)
 from .presets import PRESETS_DIRECTORY, Preset, delete_preset, save_preset
-from .profile_view import format_calibration_review, show_scanner_parameters
+from .profile_view import edit_scanner_parameters, format_calibration_review, show_scanner_parameters
 from .profile_writeback import save_calibration
+from .raw_starting_values import review_raw_starting_values
 from .red_pitaya import BoardStatus, board_status, initialization_command, status_command
 from .result_navigation import ResultNavigation
 from .result_plots import ResultPlots
@@ -140,8 +144,13 @@ class RunWorker(QThread):
             acquisition_scanner = scanner
             if (manual_shims := self.values.get("shims_mt_per_m")) is not None:
                 acquisition_scanner = replace(scanner, shims_mt_per_m=manual_shims)
+            workflow_inputs = self.workflow_inputs
+            if (workflow_inputs is not None and "larmor_hz" in workflow_inputs.parameters
+                    and self.values["larmor_hz"] is None):
+                parameters = {**workflow_inputs.parameters, "larmor_hz": format(scanner.larmor_hz / 1e6, ".15g")}
+                workflow_inputs = replace(workflow_inputs, parameters=parameters)
             with record_mrd_session(acquisition_scanner, on_open=self.mrd_opened.emit,
-                                    workflow_inputs=self.workflow_inputs) as session:
+                                    workflow_inputs=workflow_inputs) as session:
                 result = self.workflow.run(execution, self.values)
                 proposals = serialize_calibration(result)
                 if proposals and not self.control.requested:
@@ -173,6 +182,7 @@ class MainWindow(QMainWindow, ResultPlots):
         self._initializer_output = ""
         self._expected_board_digest = None
         self._board_ready = False
+        self._scanner_profile_ready = False
         self._worker = None
         self._active_job: QueuedRun | None = None
         self._result_workflow: Workflow | None = None
@@ -258,6 +268,12 @@ class MainWindow(QMainWindow, ResultPlots):
         snraware_style.setParent(self.snraware_check)
         self.snraware_check.setStyle(snraware_style)
         self.view_profile_button = QPushButton("View scanner parameters")
+        self.scanner_profile_hint = QLabel(
+            "Complete the scanner profile in View scanner parameters before running an acquisition."
+        )
+        self.scanner_profile_hint.setObjectName("scannerProfileHint")
+        self.scanner_profile_hint.setWordWrap(True)
+        self.scanner_profile_hint.hide()
         self.choose_folder_button = QPushButton("Save data to…")
         self.data_folder_label = QLabel()
         self.data_folder_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -292,7 +308,10 @@ class MainWindow(QMainWindow, ResultPlots):
         self.preparation_label = QLabel()
         self.preparation_label.setToolTip("Controller preparation time. SPDS B₀ and T₁ Map show per-image timing.")
         self.preparation_label.hide()
-        self.status_label = QLabel("Ready")
+        self.status_label = ErrorStatusLabel("Ready")
+        self.error_details_button = QPushButton("Error details")
+        self.error_details_button.hide()
+        self.error_details_button.clicked.connect(self._show_error_details)
         self.result_label = QLabel()
         self.snraware_status = QLabel()
         self.snraware_status.setObjectName("snrawareStatus")
@@ -362,7 +381,10 @@ class MainWindow(QMainWindow, ResultPlots):
         self.save_preset_button = QPushButton("Save preset…")
         self.save_preset_button.setAccessibleName("Save preset")
         self.save_preset_button.setToolTip("Save the current sequence parameters as a preset.")
-        self.saved_presets = SavedPresets(presets_directory, _PROJECT_DIRECTORY, SAVED_PRESET_WORKFLOWS, _format_run_time)
+        self.saved_presets = SavedPresets(
+            presets_directory, _PROJECT_DIRECTORY, SAVED_PRESET_WORKFLOWS, _format_run_time,
+            reference_hz=lambda: load_scanner_settings(self.profile).larmor_hz,
+        )
         preset_tab_corner = QWidget()
         self.preset_tab_actions = QStackedLayout(preset_tab_corner)
         self.preset_tab_actions.setContentsMargins(0, 2, 2, 0)
@@ -434,6 +456,7 @@ class MainWindow(QMainWindow, ResultPlots):
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(11)
         layout.addWidget(setup_panel)
+        layout.addWidget(self.scanner_profile_hint)
         layout.addWidget(run_panel)
         scan_panel = QWidget()
         scan_layout = QVBoxLayout(scan_panel)
@@ -442,6 +465,7 @@ class MainWindow(QMainWindow, ResultPlots):
         scan_layout.addWidget(split, 1)
         status = QHBoxLayout()
         status.addWidget(self.status_label, 1)
+        status.addWidget(self.error_details_button)
         times = QVBoxLayout()
         times.addWidget(self.elapsed_label, alignment=Qt.AlignmentFlag.AlignRight)
         times.addWidget(self.preparation_label, alignment=Qt.AlignmentFlag.AlignRight)
@@ -648,7 +672,9 @@ class MainWindow(QMainWindow, ResultPlots):
                 for parameter in workflow.parameters:
                     if parameter.key == "double_refocus_duration":
                         parameters.setdefault(parameter.key, parameter.initial_text())
+                restore_rabiflops_time_ratio(workflow, parameters)
             restore_raw_echo_duration(workflow, parameters)
+            restore_raw_larmor(workflow, parameters, lambda: (scanner_profile(header) or {}).get("larmor_hz"))
             if workflow is EXTERNAL_FILE:
                 name, expected_digest = external_pulseq_identity(header)
                 selected_source, _ = QFileDialog.getOpenFileName(
@@ -748,14 +774,33 @@ class MainWindow(QMainWindow, ResultPlots):
             self.run_button.setEnabled(self._can_run())
             self._refresh_preview_button()
 
-    def _view_scanner_profile(self):
+    def _load_scanner_profile(self) -> ScannerSettings | None:
         try:
             scanner = load_scanner_settings(self.profile)
         except (OSError, ValueError) as error:
-            QMessageBox.warning(self, "Scanner parameters", str(error))
-            return
+            self._scanner_profile_ready = False
+            self.scanner_profile_hint.setToolTip(str(error))
+            self.scanner_profile_hint.show()
+            return None
+        self._scanner_profile_ready = True
+        self.scanner_profile_hint.setToolTip("")
+        self.scanner_profile_hint.hide()
+        return scanner
 
-        show_scanner_parameters(self, scanner, title="Scanner parameters", profile_path=self.profile)
+    def _view_scanner_profile(self):
+        scanner = self._load_scanner_profile()
+
+        def can_edit():
+            return self._worker is None
+
+        if scanner is None:
+            edit_scanner_parameters(self, self.profile, can_save=can_edit)
+        else:
+            show_scanner_parameters(
+                self, scanner, title="Scanner parameters", profile_path=self.profile, can_edit=can_edit,
+            )
+        if self._worker is None:
+            self._refresh_queue()
 
     def _refresh_data_folder(self):
         folder = self.settings.data_dir
@@ -817,6 +862,7 @@ class MainWindow(QMainWindow, ResultPlots):
         if not isinstance(saved, dict):
             saved = {}
         restore_raw_echo_duration(self.workflow, saved)
+        restore_raw_larmor(self.workflow, saved, lambda: load_scanner_settings(self.profile).larmor_hz)
         self._fields.clear()
         while self.form.rowCount():
             self.form.removeRow(0)
@@ -837,7 +883,9 @@ class MainWindow(QMainWindow, ResultPlots):
                                       self._custom_field_changed(parameter, str(checked)))
             else:
                 field = QLineEdit(text)
-                if parameter.default is None and (is_path or parameter.kind in ("number", "tuple", "number_or_tuple")):
+                if parameter.key == "larmor_hz":
+                    field.setPlaceholderText("Use scanner profile")
+                elif parameter.default is None and (is_path or parameter.kind in ("number", "tuple", "number_or_tuple")):
                     field.setPlaceholderText("Required")
                 field.textChanged.connect(lambda text, parameter=parameter: self._custom_field_changed(parameter, text))
             field.setObjectName(parameter.key)
@@ -1008,6 +1056,7 @@ class MainWindow(QMainWindow, ResultPlots):
         self.calibration_choice.hide()
         self.calibration_choice.clear()
         self.calibration_choice.addItem("Select a reference axis…")
+        self.save_button.setText("Save to scanner profile")
         self.save_button.setVisible(workflow.calibration)
         self.save_button.setEnabled(False)
         self._show_effective_sampling(None)
@@ -1020,6 +1069,7 @@ class MainWindow(QMainWindow, ResultPlots):
         self._set_progress(0)
         self.status_label.setText("Ready")
         self.status_label.setToolTip("")
+        self.error_details_button.hide()
         self.elapsed_label.setText("Elapsed: —")
         self._timing = None
         self._acquisition_timing = None
@@ -1041,12 +1091,13 @@ class MainWindow(QMainWindow, ResultPlots):
         if not self._using_saved() and self._import_pending:
             return False
         return (
-            not self._closing_snraware and self._board_is_ready()
+            not self._closing_snraware and self._board_is_ready() and self._scanner_profile_ready
             and (workflow.run is not None or workflow is EXTERNAL_FOLDER)
             and (self._worker is None or not self._worker.control.requested)
         )
 
     def _refresh_queue(self):
+        self._load_scanner_profile()
         count = len(self._queued_jobs)
         self.session_tabs.setTabText(1, f"Queue ({count})" if count else "Queue")
         if self._execution_workflow() is EXTERNAL_FOLDER:
@@ -1056,7 +1107,8 @@ class MainWindow(QMainWindow, ResultPlots):
         self.run_button.setEnabled(self._can_run())
         self._refresh_preview_button()
         self.queue_panel.update_queue(self._active_job, self._queued_jobs, self._queue_hold, self._interrupted_runs,
-                                      board_ready=self._board_is_ready() and self._worker is None)
+                                      board_ready=(self._board_is_ready() and self._scanner_profile_ready
+                                                   and self._worker is None))
         self._refresh_queue_estimate(monotonic())
 
     def _refresh_preview_button(self):
@@ -1115,7 +1167,7 @@ class MainWindow(QMainWindow, ResultPlots):
 
     def _advance_queue(self):
         if (self._queued_jobs and self._queue_hold is None and self._worker is None
-                and self._board_is_ready() and self.isVisible()):
+                and self._board_is_ready() and self.isVisible() and self._load_scanner_profile() is not None):
             self._start_job(self._queued_jobs.pop(0))
         else:
             self._refresh_queue()
@@ -1208,16 +1260,31 @@ class MainWindow(QMainWindow, ResultPlots):
             values = (selected.values.copy() if selected is not None
                       else self._parse_custom_parameters(self._custom_parameter_text()))
             system = load_pulseq_system(self.controller_settings)
-            scanner = load_scanner_settings(self.profile) if workflow.preview_needs_scanner else None
+            uses_profile_carrier = "larmor_hz" in values and values["larmor_hz"] is None
+            needs_scanner = workflow.preview_needs_scanner and not uses_profile_carrier
+            scanner = self._load_scanner_profile() if needs_scanner else None
+            if needs_scanner and scanner is None:
+                self._refresh_queue()
+                raise ValueError("Complete the scanner profile in View scanner parameters to preview this sequence.")
             plan = workflow.preview(system, values, scanner)
+            if scanner is None:
+                try:
+                    scanner = load_scanner_settings(self.profile)
+                except (OSError, ValueError):
+                    pass
         except (OSError, RuntimeError, TypeError, ValueError, Warning, ArithmeticError, MemoryError) as error:
             QMessageBox.warning(self, "Preview sequence", str(error) or type(error).__name__)
             return
-        dialog = SequencePreviewDialog(workflow.name, plan, self)
+        dialog = SequencePreviewDialog(
+            workflow.name, plan, self, data_directory=self.settings.data_dir, export_name=workflow.preset_id,
+            rf_full_scale_hz=scanner.rf_full_scale_hz if scanner is not None else None,
+            gradient_full_scale_t_per_m=scanner.gradient_full_scale_t_per_m if scanner is not None else None,
+        )
         dialog.show()
 
     def _run(self):
-        if not self._can_run():
+        if self._load_scanner_profile() is None or not self._can_run():
+            self._refresh_queue()
             return
         self._status_start.stop()
         workflow = self._execution_workflow()
@@ -1428,7 +1495,8 @@ class MainWindow(QMainWindow, ResultPlots):
         self._set_progress(100)
         self.status_label.setText(result.detail)
         self.status_label.setToolTip("")
-        if result.calibration or (result.calibration_choices is not None and result.calibration_choices.options):
+        if (result.starting_values is not None or result.calibration
+                or (result.calibration_choices is not None and result.calibration_choices.options)):
             self._accepted_run = completed
             if result.calibration_choices is not None:
                 self.calibration_choice.addItems([name for name, _ in result.calibration_choices.options])
@@ -1450,6 +1518,11 @@ class MainWindow(QMainWindow, ResultPlots):
     def _refresh_calibration(self):
         run = self._accepted_run
         if run is None:
+            return
+        if run.result.starting_values is not None:
+            self.save_button.setText("Save starting values…")
+            self.save_button.show()
+            self.save_button.setEnabled(self._worker is None)
             return
         choices = run.result.calibration_choices
         if choices is not None:
@@ -1474,12 +1547,21 @@ class MainWindow(QMainWindow, ResultPlots):
         self._active_failure = message
         self._set_progress(max(0, self.progress_bar.value()))
         stopped = self._worker is not None and self._worker.control.requested
-        self.status_label.setText(message if stopped else f"Failed: {message}")
+        summary = error_summary(message)
+        self.status_label.set_error(summary if stopped else f"Failed: {summary}")
         self.status_label.setToolTip("")
+        self.error_details_button.setVisible(
+            not stopped or self._worker.control.stop_error is not None or summary != message.strip()
+        )
         if self._charts and not self._acquisition_views:
             detail = self.result_label.text()
             self.result_label.setText(f"Partial result · {detail}" if detail else "Partial result")
             self.result_label.show()
+
+    @Slot()
+    def _show_error_details(self):
+        if self._active_failure:
+            show_error_details(self, self._active_failure)
 
     @Slot()
     def _worker_finished(self):
@@ -1653,17 +1735,32 @@ class MainWindow(QMainWindow, ResultPlots):
 
     def _save(self):
         run = self._accepted_run
-        fields = self._selected_calibration()
-        if run is None or not fields or self._worker is not None:
+        if run is None or self._worker is not None:
             return
+        starting_values = run.result.starting_values
+        fields = self._selected_calibration()
+        if starting_values is not None:
+            changes = review_raw_starting_values(self, run.scanner, starting_values)
+            if not changes:
+                return
+            if self._accepted_run is not run or self._worker is not None:
+                QMessageBox.warning(self, "Scanner profile", "The acquisition result changed before saving.")
+                return
+        else:
+            changes = {field.key: field.value for field in fields}
+            if not changes:
+                return
         try:
-            save_calibration(run.profile, expected=run.snapshot,
-                             changes={field.key: field.value for field in fields})
+            save_calibration(run.profile, expected=run.snapshot, changes=changes)
         except (OSError, RuntimeError, TypeError, ValueError) as error:
             QMessageBox.critical(self, "Scanner profile", str(error))
             return
         self._accepted_run = None
         self.save_button.setEnabled(False)
+        if starting_values is not None:
+            self.save_button.hide()
+            self.status_label.setText(f"Starting values saved to {repository_path_text(run.profile)}")
+            return
         if run.result.calibration_choices is not None:
             self.calibration_choice.hide()
             self.save_button.hide()
@@ -1674,6 +1771,14 @@ class MainWindow(QMainWindow, ResultPlots):
             self._continue_queue()
 
     def closeEvent(self, event):
+        from .sequence_preview import SequencePreviewDialog
+
+        for preview in self.findChildren(SequencePreviewDialog):
+            if preview.export_in_progress:
+                preview.raise_()
+                preview.activateWindow()
+                event.ignore()
+                return
         self._status_start.stop()
         if self._expected_board_digest is not None:
             self._initializer.kill()

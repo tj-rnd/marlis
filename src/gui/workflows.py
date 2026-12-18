@@ -19,11 +19,12 @@ from control_system.interface import Controller
 from mrd_io.workflows.find_larmor_mrd import run_find_larmor_mrd
 from run_settings import RunSettings
 from scanner.system_settings import ScannerSettings
-from sequences.fid.fid import FidAnalysis, analyze_fid, build_fid
+from sequences.fid.fid import FidAnalysis, _spectral_fwhm, analyze_fid, build_fid
 from sequences.fid.shimming import ShimOffsets
 from sequences.spin_echo.spin_echo import SpinEchoAnalysis, analyze_spin_echo
 
 from .field_map_display import interpolate_field_slice
+from .raw_starting_values import RawPulse, RawStartingValues
 
 if TYPE_CHECKING:
     from pypulseq import Opts
@@ -141,6 +142,7 @@ class Image:
     colorbar_fit_labels: bool = False
     sample_magnitude_mv: NDArray | None = None
     acquired_rows: NDArray | None = None
+    show_kspace_center: bool = False
 
 
 @dataclass(frozen=True)
@@ -196,7 +198,7 @@ class VolumeView:
 
     def plane(self, index: int, *, kspace: bool, phase: bool = False,
               comparison: SnrawareComparison | None = None, interpolation_factor: int = 1) -> ResultView:
-        slices, rows, columns = self.image.shape
+        slices = self.image.shape[0]
         factor = interpolation_factor if self.allow_interpolation else 1
         details = []
         if self.show_slice_position:
@@ -246,6 +248,7 @@ class VolumeView:
                           color_map="grayscale", colorbar_fit_labels=True)
         elif kspace:
             magnitude = np.abs(self.kspace[index])
+            rows, columns = magnitude.shape
             peak = float(magnitude.max())
             # Display a 60 dB range relative to the selected plane's peak.
             relative = magnitude / peak if peak else magnitude
@@ -259,7 +262,7 @@ class VolumeView:
             image = Image(title, "Readout index", "Phase encode 1 index",
                           (-0.5, -0.5, columns, rows), log_magnitude, (-60, 0),
                           sample_magnitude_mv=magnitude if self.kspace_in_mv else None,
-                          acquired_rows=acquired_rows)
+                          acquired_rows=acquired_rows, show_kspace_center=True)
         else:
             width, height = (dimension * 1000 for dimension in self.fov_m[:2])
             magnitude = np.abs(self.image[index])
@@ -319,6 +322,7 @@ class RunResult:
     replace_acquisitions: bool = False
     initial_summary: str | None = None
     window_series: WindowSeries | None = None
+    starting_values: RawStartingValues | None = None
 
 
 @dataclass(frozen=True)
@@ -394,30 +398,33 @@ def _sampling(values: Values) -> tuple[float, float]:
     return _sampling_values(values["dwell"], values["n_readout"])
 
 
-def _view(analysis: FidAnalysis | SpinEchoAnalysis, dwell: float, *, echo: bool = False) -> ResultView:
-    if isinstance(analysis, SpinEchoAnalysis):
+def _view(analysis: FidAnalysis | SpinEchoAnalysis, dwell: float, *, echo: bool = False,
+          echo_linewidth: bool = False) -> ResultView:
+    if isinstance(analysis, SpinEchoAnalysis) and not echo_linewidth:
         detail = f"Echo peak: {analysis.echo_peak:.5g} mV"
     else:
-        width = f"{analysis.fwhm_hz:.5g} Hz" if isfinite(analysis.fwhm_hz) else "Unavailable"
+        fwhm = (analysis.fwhm_hz if isinstance(analysis, FidAnalysis)
+                else _spectral_fwhm(analysis.frequency_hz, analysis.spectrum))
+        width = f"{fwhm:.5g} Hz" if isfinite(fwhm) else "Unavailable"
         detail = f"Linewidth (FWHM): {width}"
     return ResultView(
         (
             Curve("Spin echo" if echo else "FID", "Time (ms)", "Signal (mV)",
                   analysis.time_s * 1e3, analysis.average),
-            Curve("Spectrum", "Frequency offset (Hz)", "FFT (mV, unnormalized)", analysis.frequency_hz, analysis.spectrum),
+            Curve("Spectrum", "Frequency offset (Hz)", "FFT (a. u.)", analysis.frequency_hz, analysis.spectrum),
         ),
         detail,
         _sampling_values(dwell, analysis.time_s.size),
     )
 
 
-def _analyze(windows, *, echo: bool = False) -> ResultView:
+def _analyze(windows, *, echo: bool = False, echo_linewidth: bool = False) -> ResultView:
     dwell = windows[0].dwell_s
     if any(window.dwell_s != dwell for window in windows):
         raise ValueError("FID analysis requires a common effective dwell.")
     analyze = analyze_spin_echo if echo else analyze_fid
     analysis = analyze(np.stack([window.samples for window in windows]), dwell_s=dwell)
-    return _view(analysis, dwell, echo=echo)
+    return _view(analysis, dwell, echo=echo, echo_linewidth=echo_linewidth)
 
 
 def _check_acquisition(acquisition: Acquisition) -> None:
@@ -432,7 +439,25 @@ def _duration(values: Values) -> float:
     return values["tr"] * (values["n_scans"] + values["n_dummies"])
 
 
-def _run_single(execution: Execution, values: Values, *, builder=build_fid, echo=False) -> RunResult:
+def raw_frequency_parameters(values: Values, scanner: ScannerSettings | None) -> Values:
+    """Represent the requested absolute carrier as an offset from the scanner profile."""
+    parameters = values.copy()
+    frequency = parameters.pop("larmor_hz")
+    if frequency is None:
+        parameters["freq_offset"] = 0.0
+    else:
+        if scanner is None:
+            raise ValueError("A scanner profile is required for an explicit Larmor frequency.")
+        parameters["freq_offset"] = frequency - scanner.larmor_hz
+    return parameters
+
+
+def run_raw_signal(execution: Execution, values: Values, *, builder, echo=False) -> RunResult:
+    return _run_single(execution, raw_frequency_parameters(values, execution.scanner),
+                       builder=builder, echo=echo, raw=True)
+
+
+def _run_single(execution: Execution, values: Values, *, builder=build_fid, echo=False, raw=False) -> RunResult:
     sequence = builder(system=execution.controller.system, **values)
     total = values["n_scans"]
     windows = []
@@ -443,7 +468,8 @@ def _run_single(execution: Execution, values: Values, *, builder=build_fid, echo
         windows.append(window)
         now = monotonic()
         if now >= next_update and len(windows) < total:
-            view = _analyze(windows, echo=echo) if all(item.dwell_s == window.dwell_s for item in windows) else None
+            view = (_analyze(windows, echo=echo, echo_linewidth=echo)
+                    if all(item.dwell_s == window.dwell_s for item in windows) else None)
             execution.report(Progress(f"Received {len(windows)} of {total} windows", len(windows), total, view))
             next_update = monotonic() + 0.2
         elif len(windows) == total:
@@ -451,7 +477,16 @@ def _run_single(execution: Execution, values: Values, *, builder=build_fid, echo
 
     acquisition = run_acquisition(execution.controller, sequence, on_window=receive, settings=execution.settings)
     _check_acquisition(acquisition)
-    return RunResult(_analyze(acquisition.windows, echo=echo), acquisition.mrd_path.name)
+    view = _analyze(acquisition.windows, echo=echo, echo_linewidth=echo)
+    starting_values = None
+    if raw:
+        frequency = acquisition.outcome.effective_rx_frequency_hz
+        if frequency is None or not isfinite(frequency) or frequency <= 0:
+            frequency = execution.scanner.larmor_hz + values["freq_offset"]
+        duration = values["rf_duration"]
+        excitation = RawPulse(values["rf_exc_percent"] if echo else values["rf_amplitude_percent"], duration)
+        starting_values = RawStartingValues(frequency, values["shims_mt_per_m"], excitation)
+    return RunResult(view, acquisition.mrd_path.name, starting_values=starting_values)
 
 
 def _run_calibration(execution: Execution, values: Values, *, echo=False) -> RunResult:
