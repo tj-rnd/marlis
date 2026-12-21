@@ -7,7 +7,6 @@ import pypulseq as pp
 
 from scanner.system_settings import ScannerSettings
 from sequences.dwi.dwi_echo_train import build_dwi_echo_train
-from sequences.dwi.dwi_navigator_parity import build_dwi_navigator_parity
 from sequences.fid.fid import build_fid
 from sequences.fid.fid_raw import build_fid_raw
 from sequences.fid.find_larmor import build_find_larmor
@@ -50,7 +49,6 @@ _INITIAL_TRS = {"find_larmor", "spin_echo_find_larmor", "shimming", "spin_echo_s
 _ECHO_TRAIN_BUILDERS = {
     "rare_echo_train": build_rare_echo_train,
     "dwi_echo_train": build_dwi_echo_train,
-    "dwi_navigator_parity": build_dwi_navigator_parity,
 }
 
 

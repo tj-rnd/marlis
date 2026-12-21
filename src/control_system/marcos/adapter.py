@@ -205,7 +205,7 @@ class MarcosAdapter:
 
         normal_decimation = not events.rf_windows_us or name in (
             "spin_echo_1d", "spds", "spafi", "spds_afi", "rare_echo_train", "dwi_echo_train",
-            "dwi_navigator_parity", "spgr",
+            "spgr",
         )
         return PreparedMarcos(
             self, machine_code, cic_factors,

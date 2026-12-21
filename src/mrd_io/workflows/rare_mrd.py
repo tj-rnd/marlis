@@ -35,7 +35,6 @@ def _run_cartesian_mrd(
     sequence_name: str,
     on_window: WindowCallback | None,
     extra_parameters: dict[str, str] | None = None,
-    has_navigators: bool = False,
 ) -> Acquisition:
     seq = plan.sequence
     definitions = seq.definitions
@@ -49,10 +48,10 @@ def _run_cartesian_mrd(
         raise ValueError("The Pulseq ADC trajectory does not match the imaging window plan.")
     trajectories = coordinates[["xyz".index(axis) for axis in axes]].reshape(3, -1, n_readout)
     kinds = plan.window_order[:, 0]
+    if not np.all(np.isin(kinds, (0, 1, 2))):
+        raise ValueError("The Cartesian plan contains unsupported window types.")
     if not np.all(np.isfinite(trajectories[:, kinds == 2])):
         raise ValueError("The nominal image trajectories must be finite.")
-    if has_navigators and not np.all(np.isfinite(trajectories[:, np.isin(kinds, (3, 4))])):
-        raise ValueError("The nominal navigator trajectories must be finite.")
 
     space = mrd.EncodingSpaceType(
         matrix_size=mrd.MatrixSizeType(x=n_readout, y=n_ph1, z=n_ph2),
@@ -103,13 +102,6 @@ def _run_cartesian_mrd(
                 flags = mrd.AcquisitionFlags.IS_NOISE_MEASUREMENT
             elif kind == 1:
                 flags = mrd.AcquisitionFlags.IS_DUMMYSCAN_DATA
-            elif has_navigators and kind in (3, 4):
-                flags = _NAVIGATION_FLAG
-                if kind == 4:
-                    flags |= mrd.AcquisitionFlags.IS_DUMMYSCAN_DATA
-                # Navigator rows carry shot and navigator slot in place of phase indices.
-                counters = mrd.EncodingCounters(average=average, repetition=ph2, contrast=ph1)
-                trajectory = trajectories[:, window.index]
             else:
                 counters = mrd.EncodingCounters(
                     average=average, kspace_encode_step_1=ph1, kspace_encode_step_2=ph2,

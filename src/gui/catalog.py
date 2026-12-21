@@ -11,11 +11,8 @@ from sequences.dwi.adc import ADC_DEFAULT_PHASE2, DEFAULT_AMPLITUDES_MTM
 from sequences.dwi.rapid import DEFAULT_AMPLITUDES_MTM as RAPID_AMPLITUDES, DEFAULTS as RAPID_DEFAULTS
 from sequences.dwi.rapid import DIRECTIONS as RAPID_DIRECTIONS
 from sequences.dwi.diffusion_b import preparation_b_value
-from sequences.dwi.dwi import (
-    DWI_NAVIGATOR_IMAGING_ETL, build_dwi, build_dwi_navigator, plan_dwi_navigator_trs,
-)
+from sequences.dwi.dwi import build_dwi
 from sequences.dwi.dwi_echo_train import build_dwi_echo_train
-from sequences.dwi.dwi_navigator_parity import build_dwi_navigator_parity
 from sequences.fid.fid import build_fid
 from sequences.fid.fid_raw import build_fid_raw
 from sequences.fid.find_larmor import build_find_larmor, run_find_larmor
@@ -261,18 +258,10 @@ def _echo_train_fields(builder):
         "n_repetitions": "Repetitions",
         "n_dummies": "Dummy repetitions",
         "center_samples": "Samples in centre mean",
-        "fov": "FOV (cm, readout, ph1, ph2)",
-        "axes": "Axes (readout, ph1, ph2)",
-        "image_phase_steps": "Image phase steps (ph1, ph2 JSON, optional)",
-        "swap_navigator_pairs": "Swap ph1 and ph2 navigator pairs",
     }
-    kinds = {"flip_ref_deg": "number_or_tuple", "rf_ref_phase_deg": "number_or_tuple",
-             "image_phase_steps": "optional_text"}
-    overrides = {"center_samples": 5}
-    if builder is build_dwi_navigator_parity:
-        overrides["image_phase_steps"] = None
+    kinds = {"flip_ref_deg": "number_or_tuple", "rf_ref_phase_deg": "number_or_tuple"}
     return tuple(replace(field, label=labels.get(field.key, field.label), kind=kinds.get(field.key, field.kind))
-                 for field in _fields(builder, overrides=overrides))
+                 for field in _fields(builder, overrides={"center_samples": 5}))
 
 
 def _nominal_diffusion_b(values):
@@ -300,13 +289,6 @@ EXTERNAL_FILE = Workflow(
 EXTERNAL_FOLDER = Workflow(
     "Pulseq folder", "External", (Parameter("seq_folder", "Pulseq folder", kind="directory"),),
     preset_id="external_pulseq_folder", preview=preview_external_folder,
-)
-
-
-_DWI_ECHO_TRAIN = Workflow(
-    "DWI echo train", "DWI", _echo_train_fields(build_dwi_echo_train), echo_train_duration,
-    partial(run_echo_train, builder=build_dwi_echo_train), _sampling, nominal_b=_nominal_diffusion_b,
-    preset_id="dwi_echo_train", preview=partial(preview_measurement, workflow="dwi_echo_train"),
 )
 
 
@@ -372,7 +354,9 @@ WORKFLOWS = (
     Workflow("DWI", "DWI", _cartesian_fields(build_dwi, "flip_ref_deg", "rf_ref_phase_deg"),
              cartesian_duration, run_dwi, _sampling, nominal_b=_nominal_diffusion_b, snraware_default=True,
              preset_id="dwi", preview=preview_dwi),
-    _DWI_ECHO_TRAIN,
+    Workflow("DWI echo train", "DWI", _echo_train_fields(build_dwi_echo_train), echo_train_duration,
+             partial(run_echo_train, builder=build_dwi_echo_train), _sampling, nominal_b=_nominal_diffusion_b,
+             preset_id="dwi_echo_train", preview=partial(preview_measurement, workflow="dwi_echo_train")),
     Workflow("ADC Map", "DWI",
              (_field("amplitudes_mtm", DEFAULT_AMPLITUDES_MTM),) + _cartesian_fields(
                  build_dwi, "flip_ref_deg", "rf_ref_phase_deg",
@@ -391,17 +375,6 @@ WORKFLOWS = (
              run_rapid, _sampling, indexed_results=True, nominal_b=_nominal_diffusion_b,
              acquisition_count=_rapid_acquisitions, calibration=True, qa=True, snraware_default=False, preset_id="rapid",
              preview=preview_rapid),
-    Workflow("DWI navigator parity test", "DWI Navigators", _echo_train_fields(build_dwi_navigator_parity),
-             echo_train_duration, partial(run_echo_train, builder=build_dwi_navigator_parity), _sampling,
-             nominal_b=_nominal_diffusion_b, preset_id="dwi_navigator_parity",
-             preview=partial(preview_measurement, workflow="dwi_navigator_parity")),
-    Workflow("DWI navigators", "DWI Navigators",
-             (Parameter("navigators", "Enable navigator block", default=True, kind="bool"),)
-             + _cartesian_fields(build_dwi, "flip_ref_deg", "rf_ref_phase_deg", omit=("etl",)),
-             lambda values: cartesian_duration({**values, "etl": DWI_NAVIGATOR_IMAGING_ETL}),
-             partial(run_dwi, builder=build_dwi_navigator), _sampling, nominal_b=_nominal_diffusion_b,
-             snraware_default=True, preset_id="dwi_navigator_image",
-             preview=partial(preview_dwi, planner=plan_dwi_navigator_trs, builder=build_dwi_navigator)),
     Workflow("T₁ Map", "Relaxometry",
              (_field("inversion_times_s", DEFAULT_INVERSION_TIMES_S),
               replace(_field("inversion_spoiler_flattop", 10e-3), label="Spoiler flat-top (ms)")) + _cartesian_fields(
@@ -457,7 +430,5 @@ WORKFLOWS = (
 )
 
 PRESET_WORKFLOWS = {workflow.preset_id: workflow for workflow in WORKFLOWS}
-# Resolve saved presets and MRD inputs from the former duplicate catalog entry.
-PRESET_WORKFLOWS["dwi_echo_train_navigators"] = _DWI_ECHO_TRAIN
 
 SAVED_PRESET_WORKFLOWS = PRESET_WORKFLOWS | {"spds_afi": PRESET_WORKFLOWS["spafi"]}

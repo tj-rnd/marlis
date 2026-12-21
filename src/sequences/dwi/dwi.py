@@ -1,7 +1,7 @@
 """Build a single diffusion weighting with the shared RARE readout."""
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from inspect import signature
 from typing import Any
 
@@ -15,12 +15,6 @@ from .diffusion_b import diffusion_b_matrices, preparation_b_value
 
 
 _B_MODEL = "Ideal RF primary spin echo; programmed gradients only; excludes acquisition shims"
-DWI_NAVIGATOR_IMAGING_ETL = 10
-_NAVIGATOR_PHASE_STEPS = (
-    (0, 0), (0, 0),
-    (1, 0), (-1, 0), (0, 1), (0, -1),
-    (1, 1), (-1, -1), (1, -1), (-1, 1),
-)
 
 
 @dataclass(frozen=True)
@@ -36,8 +30,7 @@ class DwiTrPlan:
     _rare: RareTrPlan
     _system: pp.Opts
     _definitions: dict[str, Any]
-    _build_shot: Callable[[int, tuple[tuple[int, int], ...]], pp.Sequence]
-    _navigator_phase_steps: tuple[tuple[int, int], ...] = ()
+    _build_shot: Callable[[int], pp.Sequence]
 
     @property
     def image_count(self) -> int:
@@ -53,27 +46,25 @@ class DwiTrPlan:
         if (not isinstance(index, (int, np.integer)) or isinstance(index, (bool, np.bool_))
                 or not 0 <= index < count):
             raise ValueError("TR index is outside the selected range.")
-        shot = self._build_shot(0 if dummy else index, self._navigator_phase_steps)
+        shot = self._build_shot(0 if dummy else index)
         for name, value in self._definitions.items():
             shot.set_definition(name, value)
         return shot
 
     def _assemble(self) -> DwiPlan:
         n_readout = self._definitions["Matrix"][0]
-        navigator_count = len(self._navigator_phase_steps)
         image_counts = self._rare.image_windows_per_shot
         image_lines = np.split(self._rare.image_lines, np.cumsum(image_counts)[:-1])
         shots, matrices, echo_times = [], [], []
         for index, image_count in enumerate(image_counts):
-            shot = self._build_shot(index, self._navigator_phase_steps)
+            shot = self._build_shot(index)
             excitation_times, _, refocusing_times, _ = shot.rf_times()
             adc_times, _ = shot.adc_times()
             centers = adc_times.reshape(-1, n_readout).mean(axis=1)
-            if len(centers) != image_count + navigator_count:
-                raise ValueError("DWI shot ADC count does not match the image and navigator plan.")
-            image_centers = centers[:image_count]
-            matrices.extend(diffusion_b_matrices(shot, image_centers, np.asarray(refocusing_times)))
-            echo_times.extend(image_centers - excitation_times[0])
+            if len(centers) != image_count:
+                raise ValueError("DWI shot ADC count does not match the image plan.")
+            matrices.extend(diffusion_b_matrices(shot, centers, np.asarray(refocusing_times)))
+            echo_times.extend(centers - excitation_times[0])
             shots.append(shot)
 
         sequence = pp.Sequence(self._system)
@@ -81,16 +72,12 @@ class DwiTrPlan:
         rows = [(0, -1, -1, -1)] * self._definitions["NoiseWindows"]
         for average in range(self._definitions["Averages"]):
             for index in range(-self.dummy_count, self.image_count):
-                dummy = index < 0
                 shot_index = max(index, 0)
                 shot = shots[shot_index]
                 for block_id in shot.block_events:
                     sequence.add_block(shot.get_block(block_id))
-                image_kind = 1 if dummy else 2
+                image_kind = 1 if index < 0 else 2
                 rows.extend((image_kind, average, ph2, ph1) for ph2, ph1 in image_lines[shot_index])
-                nav_kind = 4 if dummy else 3
-                nav_shot = index + self.dummy_count if dummy else index
-                rows.extend((nav_kind, average, nav_shot, slot) for slot in range(navigator_count))
 
         matrices = np.asarray(matrices)
         echo_times = np.asarray(echo_times)
@@ -154,8 +141,8 @@ def plan_dwi_trs(
     Direction is expressed in physical XYZ, independently of read and phase
     axes. Lobe separation is start-to-start and flat time excludes ramps.
     A custom mask selects phase lines in [ph2, ph1] order.
-    The double duration option applies to the imaging and navigator
-    refocusing pulses. The diffusion preparation uses the base duration.
+    The double duration option applies to the imaging refocusing pulses.
+    The diffusion preparation uses the base duration.
     Imaging and dummy counts are within one average. Each TR is built
     using its own imaging train and the same programmed preparation.
     """
@@ -218,8 +205,8 @@ def plan_dwi_trs(
     if min(waits) < 0:
         raise ValueError("Diffusion lobes and RF do not fit the preparation TE and separation.")
 
-    def build_shot(index: int, navigator_phase_steps: tuple[tuple[int, int], ...]) -> pp.Sequence:
-        base = rare._build_tr_with_tail(index, navigator_phase_steps)
+    def build_shot(index: int) -> pp.Sequence:
+        base = rare.build_tr(index)
         shot = pp.Sequence(system)
         echo = 0
         last = len(base.block_events) - 1
@@ -228,15 +215,12 @@ def plan_dwi_trs(
             if position == last:
                 remaining = block.block_duration - prep_te
                 if remaining < 0:
-                    if navigator_phase_steps:
-                        raise ValueError("TR does not leave enough time for diffusion preparation and navigator echoes.")
                     raise ValueError("TR does not leave enough time for diffusion preparation.")
                 if remaining > 0:
                     shot.add_block(pp.make_delay(remaining))
                 continue
             if block.rf is not None and block.rf.use == "refocusing":
-                # Continue the last configured imaging phase through the navigator train.
-                block.rf.phase_offset = np.deg2rad(phases[min(echo, etl - 1)])
+                block.rf.phase_offset = np.deg2rad(phases[echo])
                 echo += 1
             shot.add_block(block)
             if block.rf is not None and block.rf.use == "excitation":
@@ -273,40 +257,6 @@ def build_dwi(**parameters) -> DwiPlan:
 
 # The GUI derives its form from the builder signature. Use the same options as the planner.
 build_dwi.__signature__ = signature(plan_dwi_trs).replace(return_annotation=DwiPlan)
-
-
-def plan_dwi_navigator_trs(*, navigators: bool = True, **parameters) -> DwiTrPlan:
-    """Plan a ten-echo Cartesian DWI train, optionally appending a 3D navigator.
-
-    Two center lines are acquired at E11/E12, followed by the other eight
-    positions of a centered 3 × 3 phase grid. Short image shots continue
-    the RF and readout gradient through E10 without recording extra image
-    lines. Navigator refocusing repeats the E10 flip angle and RF phase.
-    """
-    if not isinstance(navigators, (bool, np.bool_)):
-        raise ValueError("Navigators must be a Boolean.")
-    etl = parameters.setdefault("etl", DWI_NAVIGATOR_IMAGING_ETL)
-    if etl != DWI_NAVIGATOR_IMAGING_ETL:
-        raise ValueError("DWI navigator imaging echo train length is fixed at ten.")
-    plan = plan_dwi_trs(**parameters)
-    if not navigators:
-        return plan
-
-    definitions = plan._definitions
-    steps = np.asarray(_NAVIGATOR_PHASE_STEPS, dtype=int)
-    indices = DWI_NAVIGATOR_IMAGING_ETL + np.arange(1, len(steps) + 1)
-    definitions = dict(
-        definitions,
-        NavigatorPhaseSteps=steps.ravel(),
-        NavigatorEchoTimes=definitions["PreparationTE"] + indices * definitions["EchoSpacing"],
-        ImageWindowsPerShot=plan._rare.image_windows_per_shot,
-    )
-    return replace(plan, _definitions=definitions, _navigator_phase_steps=_NAVIGATOR_PHASE_STEPS)
-
-
-def build_dwi_navigator(**parameters) -> DwiPlan:
-    """Build the DWI acquisition with its optional per-shot navigator windows."""
-    return plan_dwi_navigator_trs(**parameters)._assemble()
 
 
 def central_line_b_value(plan: DwiPlan) -> float:

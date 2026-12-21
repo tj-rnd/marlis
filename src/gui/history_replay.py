@@ -52,7 +52,7 @@ from snraware.qc_archive import read_snraware_qc
 
 from .acquisition_parameters import AcquisitionParameters, acquisition_parameters
 from .calibration_workflows import rabiflops_time_label, rabiflops_time_summary
-from .echo_train_workflows import echo_train_initial_summary, echo_train_views
+from .echo_train_workflows import ECHO_TRAIN_INITIAL_SUMMARY, echo_train_views
 from .external_workflows import pulseq_window_series
 from .measurement_workflows import gradient_axis_summaries, gradient_summary_trace, noise_scan_view, projection_view
 from .rapid_figures import rapid_figures
@@ -575,7 +575,7 @@ def _echo_train(run, base, _meta):
     result = read_echo_train_mrd(run)
     if not result.data.size:
         return replace(base, detail="No complete echo-train repetitions are available.")
-    return replace(base, summaries=echo_train_views(result), initial_summary=echo_train_initial_summary(result))
+    return replace(base, summaries=echo_train_views(result), initial_summary=ECHO_TRAIN_INITIAL_SUMMARY)
 
 
 def _series_views(result, items):
@@ -707,7 +707,6 @@ _ANALYZERS = {
     "dwi": _cartesian,
     "rare_echo_train": _echo_train,
     "dwi_echo_train": _echo_train,
-    "dwi_navigator_parity": _echo_train,
     "spds": _spds,
     "spafi": _spafi,
     "spgr": _spgr,
