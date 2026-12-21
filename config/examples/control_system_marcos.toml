@@ -20,7 +20,7 @@ margin_points = 10
 cic_delay_points = 3
 decimation_mode = "Normal"
 set_cic_shift = false
-adc_mv_per_unit = 13.788
+adc_mv_per_unit = 6.894
 adc_phase_sign = -1
 socket_timeout_s = 30.0
 
